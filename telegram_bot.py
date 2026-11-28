@@ -37,6 +37,7 @@ import uuid
 import fcntl
 import logging
 import queue
+import subprocess
 import threading
 from pathlib import Path
 from datetime import datetime
@@ -96,13 +97,6 @@ from bot.watchlist_commands import cmd_watch
 from bot.accum_commands import cmd_accum
 from bot.entry_commands import cmd_entry
 from bot.earnings_commands import cmd_earnings
-try:
-    from reports.source_collector import (DIGEST_FIELDS, build_digest as build_source_digest,
-                                          load_recent_events as load_source_events)
-except Exception:
-    build_source_digest = None
-    load_source_events = None
-    DIGEST_FIELDS = frozenset()
 
 try:
     from ml.reporting import build_sample_ml_strategy_report, chunk_text as _ml_chunk_text
@@ -160,6 +154,7 @@ CACHE_TTL          = 300   # 시장 데이터 캐시 유지(초, 5분)
 ALERT_CHECK_SECS   = 300   # 가격 알림 체크 주기(초)
 PHASE_CHECK_SECS   = 300   # Phase 변화 체크 주기(초, 5분)
 ENTRY_CHECK_SECS    = 900   # 진입 타점 알림 체크 주기(초, 15분)
+ENTRY_WORKER_TIMEOUT = 840  # 15분 주기 안에 종료; 다음 주기 전에는 재시도하지 않음
 INTRADAY_CHECK_SECS = 300   # 단기봉 모니터링 주기(초, 5분, 장중에만 실행)
 AUTO_INTRADAY_ALERTS = os.getenv("STOCK_BOT_AUTO_INTRADAY", "0") == "1"  # 기본 OFF: /intraday 수동 조회만
 STARTUP_NOTIFY_ENABLED = os.getenv("STOCK_BOT_STARTUP_NOTIFY", "0") == "1"  # 정상 재시작 알림은 기본 무음
@@ -329,45 +324,6 @@ _cache: dict = {}
 _cache_lock = threading.Lock()
 
 
-def fetch_benchmark_returns(tickers=("QQQ", "SPY"), yf_module=None) -> dict:
-    """Fetch current/YTD benchmark returns for advisor grounding."""
-    if yf_module is None:
-        import yfinance as yf_module
-
-    returns = {}
-    for ticker in tickers:
-        try:
-            h = yf_module.Ticker(ticker).history(period="ytd", auto_adjust=True)
-            if h.empty:
-                continue
-            close = h["Close"].dropna()
-            if len(close) < 2:
-                continue
-            first = float(close.iloc[0])
-            current = float(close.iloc[-1])
-            returns[ticker] = {
-                "current": round(current, 2),
-                "ytd_pct": round((current - first) / first * 100, 2) if first > 0 else None,
-            }
-        except Exception:
-            continue
-    return returns
-
-
-def load_advisor_source_digest(hours: int = 24) -> str:
-    """Load compact trusted-source cache for /ask grounding."""
-    if not build_source_digest or not load_source_events:
-        return ""
-    try:
-        # fields 투영 필수: 원본 행의 97%가 raw_payload(스냅샷)라 전체 적재 시 5분마다 1.4GB 피크·200초
-        events = load_source_events(hours=hours, fields=DIGEST_FIELDS)
-    except Exception:
-        return ""
-    if not events:
-        return ""
-    return build_source_digest(events, limit=10)
-
-
 def fetch_market(force: bool = False) -> dict:
     """모든 시장 데이터 일괄 조회. CACHE_TTL 동안 재사용."""
     now = time.time()
@@ -382,16 +338,12 @@ def fetch_market(force: bool = False) -> dict:
     fg   = fetch_fear_greed()
     fx   = fetch_exchange_rate()
     port = fetch_portfolio_value()
-    bench = fetch_benchmark_returns()
-    source_digest = load_advisor_source_digest()
     div  = estimate_qqqi_monthly_dividend(port["qqqi_shares"], port["qqqi_usd"])
     market_type, phase_key = classify_market(qqq, rsi, vix)
 
     data = {
         "qqq": qqq, "rsi": rsi, "vix": vix, "ma": ma,
         "fear_greed": fg,
-        "benchmarks": bench,
-        "source_digest": source_digest,
         "exchange_rate": fx, "portfolio": port, "qqqi_div": div,
         "market_type": market_type, "phase_key": phase_key,
         "fetched_at": datetime.now().strftime("%m/%d %H:%M"),
@@ -897,7 +849,6 @@ def cmd_card(chat_id: str):
     try:
         import json as _json
         import tempfile
-        import subprocess
         refresh_portfolio_prices()
         d = fetch_market(force=True)
         port = d["portfolio"]
@@ -1509,51 +1460,74 @@ def notify_intraday_signals() -> None:
 
 
 def notify_entry_signals() -> None:
-    """전체 감시 대상 진입 조건 감지 → 신규 enter 신호 시 푸시 알림.
-
-    감시 대상: 포트폴리오 + 레버리지 ETF + 미국 시총 50 + 한국 시총 10
-    """
+    """분석은 별도 프로세스로 실행해 큰 임시 할당이 봇에 남지 않게 한다."""
     try:
-        from ml.entry_analyzer import analyze_all_entries, check_alert_signals, format_entry_digest
-        # watch 유니버스: 포트폴리오 + US50 + KR10 + 레버리지
-        scores  = analyze_all_entries(days=756, n_similar=25, universe="watch")
+        subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--entry-worker"],
+            check=True, timeout=ENTRY_WORKER_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        logger.warning("진입 분석 워커 시간 초과 (%ds) — 다음 주기에 재개", ENTRY_WORKER_TIMEOUT)
+    except subprocess.CalledProcessError as exc:
+        logger.warning("진입 분석 워커 종료 코드 %d — 다음 주기에 재개", exc.returncode)
+
+
+def _run_entry_worker() -> int:
+    """재시작 전 워커가 아직 끝나지 않았더라도 중복 분석·발송을 막는다."""
+    import resource
+
+    start = time.monotonic()
+    with Path(PID_FILE).with_suffix(".entry.lock").open("a") as lock:
         try:
-            from ml.entry_feedback import record_entry_scores
-            record_entry_scores(scores, source="auto_watch", universe="watch")
-        except Exception as e:
-            logger.debug("진입 후보 스냅샷 저장 생략: %s", e)
-        alerts  = check_alert_signals(scores)
-        if not alerts:
-            return
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            logger.info("진입 분석 워커 건너뜀 — 이전 워커 실행 중")
+            return 0
         try:
-            # Daily snapshot keeps the full universe history; an alert is also
-            # an intraday recommendation event for short-horizon evaluation.
-            from ml.entry_feedback import record_entry_scores
-            record_entry_scores(
-                alerts, source="auto_watch", universe="watch",
-                evaluation_profile="short", session="regular", event_type="enter",
-            )
+            _deliver_entry_signals()
         except Exception as exc:
-            logger.debug("단기 추천 이벤트 기록 생략: %s", exc)
-        # 자동 알림은 훑어보기용 digest 하나로 묶고, 상세 포맷은
-        # /signals entry TICKER 경로에만 남긴다.
-        digest = format_entry_digest(alerts)
-        if digest:
-            msg = digest.rstrip() + "\n" + _NOEDGE_LABEL
-            try:
-                for chunk in (msg[i:i+4000] for i in range(0, len(msg), 4000)):
-                    send(ALLOWED_CHAT_ID, chunk)
-            except Exception as exc:
-                # 발송 실패가 가격 알림 등록과 원장 기록까지 삼키지 않게 한다.
-                logger.warning("진입 digest 발송 실패: %s", exc)
-        for s in alerts:
-            logger.info("진입 알림 발송: %s (점수=%.2f, %s)", s.ticker, s.score, s.currency)
-            try:
-                _register_trade_level_alerts(s)
-            except Exception as exc:
-                logger.warning("가격 알림 등록 실패(%s): %s", s.ticker, exc)
-    except Exception as e:
-        logger.warning("진입 타점 모니터링 오류: %s", e)
+            logger.warning("진입 타점 모니터링 오류: %s", _mask_token(exc))
+            return 1
+        else:
+            return 0
+        finally:
+            logger.info("진입 분석 워커 종료: %.2fs peak_rss=%dKiB",
+                        time.monotonic() - start, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+
+
+def _deliver_entry_signals() -> None:
+    from ml.entry_analyzer import analyze_all_entries, check_alert_signals, format_entry_digest
+    from ml.entry_feedback import record_entry_scores
+
+    # watch 유니버스: 포트폴리오 + US50 + KR10 + 레버리지
+    scores = analyze_all_entries(days=756, n_similar=25, universe="watch")
+    try:
+        record_entry_scores(scores, source="auto_watch", universe="watch")
+    except Exception as exc:
+        logger.debug("진입 후보 스냅샷 저장 생략: %s", exc)
+    alerts = check_alert_signals(scores)
+    if not alerts:
+        return
+    try:
+        # Daily history covers the full universe; alerts also get a short-horizon event.
+        record_entry_scores(
+            alerts, source="auto_watch", universe="watch",
+            evaluation_profile="short", session="regular", event_type="enter",
+        )
+    except Exception as exc:
+        logger.debug("단기 추천 이벤트 기록 생략: %s", exc)
+    digest = format_entry_digest(alerts)
+    if digest:
+        msg = digest.rstrip() + "\n" + _NOEDGE_LABEL
+        try:
+            for chunk in (msg[i:i+4000] for i in range(0, len(msg), 4000)):
+                send(ALLOWED_CHAT_ID, chunk)
+        except Exception as exc:
+            # 발송 실패가 가격 알림 등록과 원장 기록까지 삼키지 않게 한다.
+            logger.warning("진입 digest 발송 실패: %s", exc)
+    for score in alerts:
+        logger.info("진입 알림 발송: %s (점수=%.2f, %s)", score.ticker, score.score, score.currency)
+        _register_trade_level_alerts(score)
 
 
 def _register_trade_level_alerts(s) -> None:
@@ -1607,20 +1581,20 @@ def notify_phase_change():
                 logger.debug("Phase 알림 스킵 — 다른 프로세스 실행 중")
                 return
             old = load_phase_state()
-            d   = fetch_market()
-            mt  = d["market_type"]
-            pk  = d["phase_key"]
-            if not has_phase_changed(old, mt, pk):
-                return
-            dd = d["qqq"].get("drawdown_pct", 0)
-            qqq = d.get("qqq") or {}
+            qqq = fetch_qqq_data()
             # 낙폭 크기로 오류 추정 금지 — 진짜 크래시를 스킵하게 됨 (OHLC 정합성만 체크)
             if qqq.get("current", 0) <= 0 or qqq.get("high_52w", 0) <= 0:
                 logger.warning("Phase 변화 알림 스킵 — QQQ 데이터 비정상: %s", qqq)
                 return
+            mt, pk = classify_market(qqq, fetch_rsi("QQQ"), fetch_vix(), prev_state=old)
+            if not has_phase_changed(old, mt, pk):
+                return
+            dd = qqq.get("drawdown_pct", 0)
             if mt == "bear" and pk == 5:
+                fx = fetch_exchange_rate()
+                portfolio = fetch_portfolio_value()
                 for i in range(3):
-                    send_phase5_emergency(dd, d["exchange_rate"], d["portfolio"])
+                    send_phase5_emergency(dd, fx, portfolio)
                     if i < 2:
                         time.sleep(3)
                 logger.warning("Phase 5 긴급 에스컬레이션 3회 발송 완료 (봇)")
@@ -1898,7 +1872,6 @@ def _run_signals_subprocess(chat_id: str, _send, module: str, extra: list,
     → `.venv/bin/python3 -m <module>` 우회(불변·안전, /card 와 동일 패턴).
     실패·타임아웃·빈 결과(sentinel) 시 폴백 메시지.
     """
-    import subprocess
     proj = os.getenv("STOCK_REPORT_PROJECT_DIR", "/home/ubuntu/projects/stock-report")
     venv_py = os.path.join(proj, ".venv", "bin", "python3")
     try:
@@ -2463,7 +2436,7 @@ def run():
 
 
 # ══════════════════════════════════════════════════════════════════════
-#  로컬 테스트 (Telegram 미전송)
+#  봇·진입 분석 워커·전송 없는 로컬 테스트 진입점
 # ══════════════════════════════════════════════════════════════════════
 
 if __name__ == "__main__":
@@ -2472,11 +2445,14 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Barbell Telegram Bot")
-    parser.add_argument("--test", action="store_true",
-                        help="명령어 응답 로컬 출력 (전송 없음)")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--test", action="store_true", help="명령어 응답 로컬 출력 (전송 없음)")
+    modes.add_argument("--entry-worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
-    if args.test:
+    if args.entry_worker:
+        sys.exit(_run_entry_worker())
+    elif args.test:
         print("=== 로컬 테스트 모드 ===\n")
         d = fetch_market()
         for name, fn in _MARKET_CMDS.items():

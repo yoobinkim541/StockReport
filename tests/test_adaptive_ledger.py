@@ -20,3 +20,32 @@ def test_log_decision_idempotent_under_concurrent_writers(tmp_path):
         t.join()
     assert len(led.read_decisions()) == 1
     assert len(led.read_outcomes()) == 1
+
+
+def test_log_decisions_batches_overlapping_writers_without_rewriting_history(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from ml.adaptive.ledger import Ledger
+
+    ledger = Ledger("t", base_dir=tmp_path)
+    original = '{"id":"old","x":1}\nnot-json\n'
+    ledger.decisions_path.write_text(original, encoding="utf-8")
+    barrier = Barrier(4)
+
+    def append_batch(i):
+        barrier.wait()
+        return ledger.log_decisions([
+            {"id": "old", "x": 2},
+            {"id": "shared"},
+            {"date": "2026-01-01", "ticker": f"T{i}", "x": 1},
+            {"date": "2026-01-01", "ticker": f"T{i}", "x": 2},
+        ])
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert sorted(pool.map(append_batch, range(4))) == [1, 1, 1, 2]
+    assert ledger.decisions_path.read_text(encoding="utf-8").startswith(original)
+    rows = ledger.read_decisions()
+    assert len(rows) == 6
+    assert {row["id"]: row.get("x") for row in rows} == {
+        "old": 1, "shared": None, **{f"2026-01-01:T{i}": 1 for i in range(4)},
+    }

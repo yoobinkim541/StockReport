@@ -259,26 +259,6 @@ def test_dispatch_routes_plain_internal_feature_request_without_llm(monkeypatch)
     assert asked == []
 
 
-def test_fetch_benchmark_returns_calculates_ytd():
-    import pandas as pd
-    import telegram_bot
-
-    class FakeTicker:
-        def __init__(self, ticker):
-            self.ticker = ticker
-
-        def history(self, period, auto_adjust=True):
-            assert period == "ytd"
-            return pd.DataFrame({"Close": [100.0, 110.0]})
-
-    class FakeYF:
-        Ticker = FakeTicker
-
-    returns = telegram_bot.fetch_benchmark_returns(("QQQ",), yf_module=FakeYF)
-
-    assert returns == {"QQQ": {"current": 110.0, "ytd_pct": 10.0}}
-
-
 def test_dispatch_ask_sends_shared_agent_answer_and_stops_typing(monkeypatch):
     import telegram_bot
 

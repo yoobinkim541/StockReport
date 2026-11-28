@@ -295,8 +295,6 @@ def record_entry_scores(scores: Iterable, *, source: str = "auto_watch",
     from ml.adaptive import Ledger
 
     ledger = ledger or Ledger(SURFACE)
-    existing = {d.get("id") for d in ledger.read_decisions()}
-    added = 0
     records = []
     for score in scores or []:
         rec = score_to_decision(
@@ -307,19 +305,19 @@ def record_entry_scores(scores: Iterable, *, source: str = "auto_watch",
             feature_version=feature_version, freshness_seconds=freshness_seconds,
         )
         records.append(rec)
+    if not records:
+        return 0
+
     from ml.recommendation_surfaces import snapshot_candidates, decision_metadata
 
     snapshots = snapshot_candidates(
-        SURFACE, records, as_of=records[0]["snapshot_ts"] if records else None,
+        SURFACE, records, as_of=records[0]["snapshot_ts"],
         selected_tickers={rec["ticker"] for rec in records if rec["signal"] == "enter"},
     )
     for rec, snapshot in zip(records, snapshots):
         rec.update(decision_metadata(snapshot))
         rec["metadata"].update(decision_metadata(snapshot))
-        if rec["id"] not in existing:
-            ledger.log_decision(rec)
-            existing.add(rec["id"])
-            added += 1
+    added = ledger.log_decisions(records)
     if added:
         logger.info("진입 후보 스냅샷 저장: %d건 (%s/%s)", added, source, universe)
     return added

@@ -128,7 +128,6 @@ def run_tests() -> list[str]:
         "market_type": mt, "phase_key": pk,
         "ma": fetch_ma200("QQQ"),
         "fetched_at": datetime.now().strftime("%m/%d %H:%M"),
-        "benchmarks": {}, "source_digest": "",
     }
 
     # /status 검증

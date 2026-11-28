@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import safe_io
@@ -40,25 +41,26 @@ class Ledger:
         self.journal_dir = self.base / f"{surface}_journal"
 
     # ── 내부 ──────────────────────────────────────────────────────────────────
-    def _append_line(self, path: Path, obj: dict) -> None:
+    def _append_lines(self, path: Path, records: Iterable[dict]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:   # append-only
-            f.write(json.dumps(sanitize_record(obj), ensure_ascii=False) + "\n")
+            for rec in records:
+                f.write(json.dumps(sanitize_record(rec), ensure_ascii=False) + "\n")
 
     @staticmethod
-    def _read_lines(path: Path) -> list[dict]:
-        if not path.exists():
-            return []
-        out = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue   # 손상 줄 건너뛰기(원장은 보존 — 삭제 안 함)
-        return out
+    def _iter_records(path: Path) -> Iterator[dict]:
+        try:
+            stream = path.open(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        with stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue   # 손상 줄 건너뛰기(원장은 보존 — 삭제 안 함)
+                if isinstance(row, dict):
+                    yield row
 
     @staticmethod
     def make_id(date: str, ticker: str) -> str:
@@ -66,19 +68,32 @@ class Ledger:
 
     # ── 결정 로그 ─────────────────────────────────────────────────────────────
     def log_decision(self, rec: dict) -> str:
-        """결정 1건 append. id 없으면 date:ticker 로 생성. 같은 id 이미 있으면 재기록 안 함(멱등)."""
-        date = rec.get("date", "")
-        ticker = rec.get("ticker", "")
-        did = rec.get("id") or self.make_id(date, ticker)
-        rec = {**rec, "id": did}
-        # 중복 확인→append 를 교차 프로세스 락 안에서 — 크론이 겹치면(추적+학습) 둘 다 '없음'을
-        # 보고 같은 id 를 두 번 쓰던 경쟁. 락은 원장 파일 sidecar(.lock).
-        with safe_io.file_write_lock(str(self.decisions_path)):
-            existing = {d.get("id") for d in self._read_lines(self.decisions_path)}
-            if did in existing:
-                return did   # 멱등 — 같은 날 같은 종목 재실행 시 중복 줄 방지
-            self._append_line(self.decisions_path, rec)
+        """결정 1건을 멱등하게 저장하고 그 결정의 ID를 반환한다."""
+        did = rec.get("id")
+        if not did:
+            did = self.make_id(rec.get("date", ""), rec.get("ticker", ""))
+            rec = {**rec, "id": did}
+        self.log_decisions((rec,))
         return did
+
+    def log_decisions(self, records: Iterable[dict]) -> int:
+        """한 락으로 기존 ID를 확인하고 신규 결정만 순서대로 한 번에 추가."""
+        pending = {}
+        for rec in records:
+            did = rec.get("id")
+            if not did:
+                did = self.make_id(rec.get("date", ""), rec.get("ticker", ""))
+                rec = {**rec, "id": did}
+            pending.setdefault(did, rec)
+        if not pending:
+            return 0
+        with safe_io.file_write_lock(str(self.decisions_path)):
+            for row in self._iter_records(self.decisions_path):
+                pending.pop(row.get("id"), None)
+                if not pending:
+                    return 0
+            self._append_lines(self.decisions_path, pending.values())
+        return len(pending)
 
     # ── 결과 로그 ─────────────────────────────────────────────────────────────
     def log_outcome(self, rec: dict) -> None:
@@ -87,17 +102,16 @@ class Ledger:
             raise ValueError("outcome 에 decision_id 필수")
         # 이미 결과가 있는 decision_id 는 중복 적재 안 함(멱등) — 확인·append 는 락 안에서
         with safe_io.file_write_lock(str(self.outcomes_path)):
-            done = {o.get("decision_id") for o in self._read_lines(self.outcomes_path)}
-            if rec["decision_id"] in done:
+            if any(o.get("decision_id") == rec["decision_id"] for o in self._iter_records(self.outcomes_path)):
                 return
-            self._append_line(self.outcomes_path, rec)
+            self._append_lines(self.outcomes_path, (rec,))
 
     # ── 조회 ──────────────────────────────────────────────────────────────────
     def read_decisions(self) -> list[dict]:
-        return self._read_lines(self.decisions_path)
+        return list(self._iter_records(self.decisions_path))
 
     def read_outcomes(self) -> list[dict]:
-        return self._read_lines(self.outcomes_path)
+        return list(self._iter_records(self.outcomes_path))
 
     def pending(self) -> list[dict]:
         """결과가 아직 없는 결정(보상 백필 대상)."""
