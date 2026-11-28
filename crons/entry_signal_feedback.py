@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 import sys
@@ -25,8 +26,16 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger(__name__)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repair", action="store_true",
+                        help="60d·단기 정정 결과만 추가하고 학습 및 Telegram 발송은 생략")
+    args = parser.parse_args(argv)
     logger.info("=== entry_signal_feedback 시작 [%s] ===", datetime.now(KST).strftime("%Y-%m-%d %H:%M"))
+    if args.repair:
+        added = entry_feedback.backfill_outcomes(horizons=(60, *entry_feedback.SHORT_HORIZONS))
+        logger.info("평가 정정 결과 %d건 추가", added)
+        return 0
     added = entry_feedback.backfill_outcomes()
     summary_horizons = ("30m", "1h", "4h", "1d", "3d", 20, 60)
     summaries = {h: entry_feedback.summarize_feedback(horizon=h) for h in summary_horizons}
@@ -59,7 +68,7 @@ def main() -> int:
     if added or os.getenv("ENTRY_FEEDBACK_ALWAYS_SEND", "false").lower() == "true":
         send_cron_telegram("\n".join([
             "🧪 진입 후보 사후검증",
-            f"신규 성숙 outcome: {added}건",
+            f"신규 평가 기록(평가 불가 포함): {added}건",
             " · ".join(f"{h} 표본 {summaries[h].get('n', 0)}건" for h in summary_horizons),
             entry_feedback.format_feedback_summary(s20),
             entry_feedback.format_feedback_summary(s60),

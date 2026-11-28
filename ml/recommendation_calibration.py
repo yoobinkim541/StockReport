@@ -16,7 +16,14 @@ from numbers import Real
 from pathlib import Path
 
 from ml.purged_split import purged_day_holdout_split, utc_timestamp as _timestamp
-from ml.recommendation_contracts import canonical_horizon, dedupe_canonical_outcomes, finite_json_value
+from ml.recommendation_contracts import (
+    canonical_horizon,
+    dedupe_canonical_outcomes,
+    entry_evaluation_revision,
+    finite_json_value,
+    is_current_entry_outcome,
+    outcome_horizon,
+)
 from ml.recommendation_engine import fit_score_calibrator
 from safe_io import atomic_write_json
 
@@ -92,11 +99,7 @@ def _outcome_version_reason(row, scope):
 
 
 def _horizon(row):
-    raw = row.get("horizon")
-    if raw is None:
-        suffix = str(row.get("decision_id") or "").rsplit(":h", 1)
-        raw = suffix[1] if len(suffix) == 2 else ""
-    return canonical_horizon(raw) if raw not in (None, "") else ""
+    return outcome_horizon(row)
 
 
 def _decision_horizon(row):
@@ -243,8 +246,11 @@ def train_artifacts(
         group["duplicate_decisions"][base_id] = max(0, len(candidates) - 1)
         reject = group["rejections"]
         encoded_horizon = str(outcome.get("decision_id") or "").rsplit(":h", 1)
-        if len(encoded_horizon) == 2 and canonical_horizon(encoded_horizon[1]) != horizon:
+        if len(encoded_horizon) == 2 and canonical_horizon(encoded_horizon[1].partition("@")[0]) != horizon:
             reject["conflicting_outcome_horizon"] += 1
+            continue
+        if surface == "entry_signals" and not is_current_entry_outcome(outcome):
+            reject["superseded_evaluation"] += 1
             continue
         if any(_json(candidate) != _json(decision) for candidate in candidates[1:]):
             if base_id not in group["conflicts"]:
@@ -370,6 +376,8 @@ def train_artifacts(
                     "validation_metrics": finite_json_value(calibrator.get("validation_metrics")) if calibrator else None,
                     "thresholds": {"min_samples": min_samples, "min_bin_size": min_bin_size,
                                    "min_holdout_samples": min_holdout_samples, "holdout_fraction": holdout_fraction}}
+        if surface == "entry_signals" and (revision := entry_evaluation_revision(scope["horizon"])):
+            artifact["evaluation_revision"] = revision
         atomic_write_json(str(_artifact_path(scope, base_dir)), artifact)
         artifacts.append(artifact)
     return artifacts
@@ -399,6 +407,9 @@ def load_accepted_calibrator(surface, horizon, market, model_version, parameter_
         if (not isinstance(artifact, dict) or artifact.get("version") != ARTIFACT_VERSION
                 or artifact.get("scope") != scope or _scale(artifact.get("score_range")) != scale):
             return None
+        if surface == "entry_signals" and (revision := entry_evaluation_revision(scope["horizon"])):
+            if artifact.get("evaluation_revision") != revision:
+                return None
         acceptance = artifact.get("acceptance")
         if not isinstance(acceptance, dict) or acceptance.get("accepted") is not True or acceptance.get("reasons") != []:
             return None

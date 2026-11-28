@@ -65,7 +65,7 @@ def test_record_entry_scores_is_daily_idempotent(tmp_path, monkeypatch):
 
 def test_short_decision_contains_versioned_metadata_and_is_session_idempotent(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "_today_kst", lambda: "2026-08-31")
-    monkeypatch.setattr(F, "_now_kst", lambda: "2026-08-31T09:30:00+09:00")
+    monkeypatch.setattr(F, "_now_kst", lambda: "2026-08-31T22:30:00+09:00")
     led = Ledger(F.SURFACE, base_dir=tmp_path)
 
     kwargs = dict(source="auto_watch", universe="watch", ledger=led,
@@ -84,6 +84,12 @@ def test_short_decision_contains_versioned_metadata_and_is_session_idempotent(tm
     assert row["freshness_seconds"] == 12
     assert row["event_type"] == "enter"
     assert ":regular:" in row["id"]
+
+    monkeypatch.setattr(F, "_now_kst", lambda: "2026-09-01T00:01:00+09:00")
+    assert F.record_entry_scores([_score()], **kwargs) == 0  # same US session across KST midnight
+    monkeypatch.setattr(F, "_now_kst", lambda: "2026-09-01T09:30:00+09:00")
+    assert F.record_entry_scores([_score()], **kwargs) == 0  # US overnight
+    assert len(led.read_decisions()) == 1
 
 
 def test_build_short_outcome_has_direction_path_and_net_metrics():
@@ -134,8 +140,8 @@ def test_invalid_benchmark_price_cannot_enter_learning_rows(tmp_path):
     assert F.training_rows(ledger=led, horizon=20) == []
 
 
-def test_default_intraday_result_records_time_to_level(monkeypatch):
-    index = pd.date_range("2026-08-31 09:30", periods=32, freq="min", tz="Asia/Seoul")
+def test_default_intraday_result_records_time_to_level():
+    index = pd.date_range("2026-08-31 09:30", periods=32, freq="min", tz="America/New_York")
     target = 130.0
     stock = pd.DataFrame({
         "Open": [100.0] * 32,
@@ -149,25 +155,19 @@ def test_default_intraday_result_records_time_to_level(monkeypatch):
     def fake_frame(symbol, date, *, market):
         return stock if symbol == "PLTR" else benchmark
 
-    monkeypatch.setattr(F, "_intraday_frame", fake_frame)
     decision = {
         "ticker": "PLTR", "benchmark": "QQQ", "market": "US",
-        "date": "2026-08-31", "snapshot_ts": "2026-08-31T09:30:00+09:00",
+        "date": "2026-08-31", "snapshot_ts": "2026-08-31T22:30:00+09:00",
         "target_price": target, "stop_price": 95.0,
     }
 
-    result = F._default_intraday_result(decision, "30m")
+    result = F._default_intraday_result(decision, "30m", archive_frame=fake_frame,
+                                       now=pd.Timestamp("2026-09-02T00:00Z"))
 
     assert result["path_result"] == "target"
     assert result["time_to_target_minutes"] == 3
     assert result["time_to_target"] == 3
     assert result["time_to_stop_minutes"] is None
-
-
-def test_intraday_symbol_preserves_domestic_index_benchmark():
-    assert F._intraday_symbol("^KS11", "KR") == "^KS11"
-    assert F._intraday_symbol("005930", "KR") == "005930.KS"
-    assert F._intraday_symbol("PLTR", "US") == "PLTR"
 
 
 def test_default_price_result_records_time_to_level(monkeypatch):
@@ -508,7 +508,7 @@ def test_learn_feedback_split_uses_whole_days_and_purges_unavailable_labels(monk
     assert result["train_n"] + result["oos_n"] + result["purged_n"] == len(rows)
 
 
-def _minute_frame(start: str, periods: int, step_min: int, close_fn, tz="Asia/Seoul") -> pd.DataFrame:
+def _minute_frame(start: str, periods: int, step_min: int, close_fn, tz="America/New_York") -> pd.DataFrame:
     index = pd.date_range(start, periods=periods, freq=f"{step_min}min", tz=tz)
     closes = [close_fn(i * step_min) for i in range(periods)]
     return pd.DataFrame({"Open": closes, "High": closes, "Low": closes, "Close": closes,
@@ -516,34 +516,40 @@ def _minute_frame(start: str, periods: int, step_min: int, close_fn, tz="Asia/Se
 
 
 _SHORT_DECISION = {"ticker": "PLTR", "benchmark": "QQQ", "market": "US", "date": "2026-08-31",
-                   "snapshot_ts": "2026-08-31T09:30:00+09:00", "target_price": 1e9, "stop_price": 1.0}
+                   "snapshot_ts": "2026-08-31T22:30:00+09:00", "target_price": 1e9, "stop_price": 1.0}
 
 
-def test_intraday_outcome_uses_same_exit_time_for_stock_and_benchmark(monkeypatch):
+def test_intraday_outcome_uses_same_exit_time_for_stock_and_benchmark():
     """A-fix-learn: 벤치마크가 2분 간격이어도 30분 창은 양쪽 모두 09:30→10:00."""
     stock = _minute_frame("2026-08-31 09:30", 71, 1, lambda m: 100.0 + 0.01 * m)
     bench = _minute_frame("2026-08-31 09:30", 36, 2, lambda m: 100.0 + 0.02 * m)
-    monkeypatch.setattr(F, "_intraday_frame",
-                        lambda symbol, date, *, market: stock if symbol == "PLTR" else bench)
-
-    result = F._default_intraday_result(dict(_SHORT_DECISION), "30m")
+    decision = {**_SHORT_DECISION, "id": "short-exit"}
+    result = F._default_intraday_result(
+        decision, "30m", archive_frame=lambda symbol, date, *, market: stock if symbol == "PLTR" else bench,
+        now=pd.Timestamp("2026-09-02T00:00Z"),
+    )
+    outcome = F.build_outcome(decision, "30m", result)
 
     assert result["exit_date"].startswith("2026-08-31T10:00")
     assert result["benchmark_exit_date"].startswith("2026-08-31T10:00")
     assert result["stock_ret"] == pytest.approx(0.3 / 100.0)
     assert result["benchmark_ret"] == pytest.approx(0.6 / 100.0)     # 60분 벤치(1.2%) 아님
+    assert outcome["exit_date"] == outcome["benchmark_exit_date"]
+    assert outcome["evaluated_minutes"] == 30
+    assert outcome["evaluation_revision"] == "v2"
 
 
-def test_intraday_outcome_with_stock_gap_is_not_stretched_to_longer_horizon(monkeypatch):
+def test_intraday_outcome_with_stock_gap_is_not_stretched_to_longer_horizon():
     """종목 봉이 09:40 이후 10:30 까지 비면 30분 창을 봉 31개로 세어 60분+로 늘리지 않는다."""
     full = _minute_frame("2026-08-31 09:30", 91, 1, lambda m: 100.0 + 0.01 * m)
-    gap = (full.index <= pd.Timestamp("2026-08-31 09:40+09:00")) | (
-        full.index >= pd.Timestamp("2026-08-31 10:30+09:00"))
+    gap = (full.index <= pd.Timestamp("2026-08-31 09:40-04:00")) | (
+        full.index >= pd.Timestamp("2026-08-31 10:30-04:00"))
     stock = full[gap]
-    monkeypatch.setattr(F, "_intraday_frame",
-                        lambda symbol, date, *, market: stock if symbol == "PLTR" else full)
-
-    result = F._default_intraday_result(dict(_SHORT_DECISION), "30m")
+    result = F._default_intraday_result(
+        dict(_SHORT_DECISION), "30m",
+        archive_frame=lambda symbol, date, *, market: stock if symbol == "PLTR" else full,
+        now=pd.Timestamp("2026-09-10T00:00Z"),
+    )
 
     assert result["status"] == "invalid" and result["quality_reason"] == "exit_bar_missing"
     decision = {**_SHORT_DECISION, "id": "d-gap"}
@@ -551,16 +557,67 @@ def test_intraday_outcome_with_stock_gap_is_not_stretched_to_longer_horizon(monk
     assert outcome["status"] == "invalid" and outcome["quality_reason"] == "exit_bar_missing"
 
 
-def test_intraday_outcome_pending_until_window_covered_then_invalid(monkeypatch):
+def test_intraday_outcome_pending_until_window_covered_then_invalid():
     stock = _minute_frame("2026-08-31 09:30", 21, 1, lambda m: 100.0)     # 09:50 까지만
-    monkeypatch.setattr(F, "_intraday_frame", lambda symbol, date, *, market: stock)
+    def archive(*args, **kwargs):
+        return stock
 
-    monkeypatch.setattr(F, "_now_utc", lambda: pd.Timestamp("2026-08-31T01:00:00Z"))
-    assert F._default_intraday_result(dict(_SHORT_DECISION), "30m") is None
-
-    monkeypatch.setattr(F, "_now_utc", lambda: pd.Timestamp("2026-09-02T01:00:00Z"))
-    late = F._default_intraday_result(dict(_SHORT_DECISION), "30m")
+    decision = dict(_SHORT_DECISION)
+    assert F._default_intraday_result(decision, "30m", archive_frame=archive,
+                                      now=pd.Timestamp("2026-08-31T13:59:00Z")) is None
+    late = F._default_intraday_result(decision, "30m", archive_frame=archive,
+                                     now=pd.Timestamp("2026-09-10T00:00Z"))
     assert late["status"] == "invalid" and late["quality_reason"] == "window_not_covered"
+
+
+def test_intraday_fallback_uses_utc_partition_and_naive_utc_prices():
+    # US 11:00 on Monday is Tuesday 01:00 KST but Monday in the archive.
+    decision = {**_SHORT_DECISION, "date": "2026-11-24", "snapshot_ts": "2026-11-24T01:00:20+09:00"}
+    cached = _minute_frame("2026-11-23 11:03", 31, 1, lambda m: 100 + .01 * m)
+    extended = _minute_frame("2026-11-24 11:03", 31, 1, lambda m: 999 + .01 * m)
+    naive = pd.concat([cached, extended]).tz_convert("UTC").tz_localize(None)
+    seen = set()
+
+    def archive(symbol, utc_date, *, market):
+        seen.add((symbol, utc_date))
+        return cached if symbol == "PLTR" else None
+
+    def yahoo(symbol, utc_date, *, market):
+        return naive if symbol == "QQQ" else None
+
+    result = F._default_intraday_result(decision, "30m", archive_frame=archive, recent_frame=yahoo,
+                                       now=pd.Timestamp("2026-11-25T01:00Z"))
+    assert seen == {("PLTR", "2026-11-23"), ("QQQ", "2026-11-23")}
+    assert result["entry_date"] == result["benchmark_entry_date"] == "2026-11-23T11:03:00-05:00"
+    assert result["exit_date"] == "2026-11-23T11:33:00-05:00"
+    assert result["bar_source"] == "archive/yahoo"
+
+
+@pytest.mark.parametrize(("stamp", "reason"), [
+    ("2026-11-27T12:40:00-05:00", "window_crosses_regular_close"),
+    ("2026-11-26T10:00:00-05:00", "outside_regular_session"),
+    ("2026-11-26", "invalid_snapshot_timestamp"),
+])
+def test_intraday_does_not_query_prices_outside_an_evaluable_sessions(stamp, reason):
+    def no_prices(*args, **kwargs):
+        pytest.fail("should reject snapshots before requesting prices")
+
+    result = F._default_intraday_result({**_SHORT_DECISION, "snapshot_ts": stamp}, "30m",
+                                       archive_frame=no_prices, recent_frame=no_prices,
+                                       now=pd.Timestamp("2026-11-30T00:00Z"))
+    assert result["status"] == "invalid" and result["quality_reason"] == reason
+
+
+def test_intraday_missing_history_expires_without_cross_date_lookup():
+    def empty(*args, **kwargs):
+        return None
+
+    def no_yahoo(*args, **kwargs):
+        pytest.fail("Yahoo minute bars do not cover the decision date")
+
+    result = F._default_intraday_result(_SHORT_DECISION, "4h", archive_frame=empty, recent_frame=no_yahoo,
+                                       now=pd.Timestamp("2026-09-10T00:00Z"))
+    assert result["status"] == "invalid" and result["quality_reason"] == "minute_bars_missing"
 
 
 def _daily_frame(dates, close_fn) -> pd.DataFrame:
@@ -621,6 +678,44 @@ def test_daily_outcome_pending_while_stock_data_lags(monkeypatch):
     _patch_daily(monkeypatch, stock, bench)
 
     assert F._default_price_result(dict(_DAILY_DECISION), "5d") is None
+
+
+def test_repair_uses_sixty_exchange_sessions_and_preserves_wrong_legacy_row(tmp_path, monkeypatch):
+    days = pd.bdate_range("2026-08-03", "2026-10-28")
+    stock = _daily_frame(days, lambda i: 50.0 + i)
+    benchmark = _daily_frame(days.drop(pd.Timestamp("2026-10-01")), lambda i: 100.0 + i)
+    _patch_daily(monkeypatch, stock, benchmark)
+    decision = {**_DAILY_DECISION, "id": "daily"}
+    legacy = {"decision_id": "daily:h60d", "horizon": "60d", "status": "matured", "success": True,
+              "entry_price_actual": 50, "exit_price": 70, "fwd_ret": .4, "fwd_excess": .2,
+              "benchmark_ret": .2, "path_result": "none", "exit_date": "2026-08-31"}
+    ledger = Ledger(F.SURFACE, base_dir=tmp_path)
+    ledger.log_decision(decision)
+    ledger.log_outcome(legacy)
+    original = ledger.outcomes_path.read_bytes()
+    assert F.training_rows(ledger=ledger, horizon=60) == []
+
+    monkeypatch.setattr(F, "_now_utc", lambda: pd.Timestamp("2026-10-27T19:59Z"))
+    assert F.backfill_outcomes(ledger=ledger, horizons=(60,)) == 0
+    assert ledger.outcomes_path.read_bytes() == original
+
+    monkeypatch.setattr(F, "_now_utc", lambda: pd.Timestamp("2026-10-28T00:00Z"))
+    partial = stock.loc[:"2026-10-27"].copy()
+    partial.attrs["provenance"] = {"received_at": "2026-10-27T19:59Z"}
+    _patch_daily(monkeypatch, partial, benchmark)
+    assert F.backfill_outcomes(ledger=ledger, horizons=(60,)) == 0
+    _patch_daily(monkeypatch, stock, benchmark)
+    assert ledger.outcomes_path.read_bytes() == original
+
+    assert F.backfill_outcomes(ledger=ledger, horizons=(60, "60d")) == 1
+    assert F.backfill_outcomes(ledger=ledger, horizons=(60, "60d")) == 0
+    assert ledger.outcomes_path.read_bytes().startswith(original)
+    assert ledger.read_outcomes()[0] == legacy
+    row, = F.training_rows(ledger=ledger, horizon="60d")
+    assert row["decision_id"] == "daily:h60d@v2"
+    assert row["window_trading_days"] == 60
+    assert row["exit_date"] == row["benchmark_exit_date"] == "2026-10-27"
+    assert row["fwd_ret"] == pytest.approx(61 / 50)
 
 
 def test_apply_score_adjustment_uses_saved_model(tmp_path):

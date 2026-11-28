@@ -1509,10 +1509,10 @@ def _deliver_entry_signals() -> None:
     if not alerts:
         return
     try:
-        # Daily history covers the full universe; alerts also get a short-horizon event.
+        # Only alerts issued within the stock's regular session get a short evaluation event.
         record_entry_scores(
             alerts, source="auto_watch", universe="watch",
-            evaluation_profile="short", session="regular", event_type="enter",
+            evaluation_profile="short", event_type="enter",
         )
     except Exception as exc:
         logger.debug("단기 추천 이벤트 기록 생략: %s", exc)

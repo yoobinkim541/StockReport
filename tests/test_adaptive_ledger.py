@@ -49,3 +49,25 @@ def test_log_decisions_batches_overlapping_writers_without_rewriting_history(tmp
     assert {row["id"]: row.get("x") for row in rows} == {
         "old": 1, "shared": None, **{f"2026-01-01:T{i}": 1 for i in range(4)},
     }
+
+
+def test_log_outcomes_batches_keep_legacy_row_and_dedupe_revisions(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from ml.adaptive.ledger import Ledger
+
+    ledger = Ledger("entry_signals", base_dir=tmp_path)
+    legacy = {"decision_id": "a:h60d", "exit_date": "2026-02-02"}
+    revised = {"decision_id": "a:h60d@v2", "exit_date": "2026-04-02"}
+    ledger.log_outcome(legacy)
+    prefix = ledger.outcomes_path.read_bytes()
+    barrier = Barrier(2)
+
+    def batch(ticker):
+        barrier.wait()
+        return ledger.log_outcomes([legacy, revised, {"decision_id": ticker}, revised])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(batch, ("b:h60d@v2", "c:h60d@v2"))) == [1, 2]
+    assert ledger.outcomes_path.read_bytes().startswith(prefix)
+    assert [r for r in ledger.read_outcomes() if r["decision_id"].startswith("a:")] == [legacy, revised]

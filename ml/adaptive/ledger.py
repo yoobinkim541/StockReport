@@ -97,16 +97,34 @@ class Ledger:
 
     # ── 결과 로그 ─────────────────────────────────────────────────────────────
     def log_outcome(self, rec: dict) -> None:
-        """결과 1건 append(decision_id 필수). 결정 줄은 절대 고치지 않음."""
-        if not rec.get("decision_id"):
-            raise ValueError("outcome 에 decision_id 필수")
-        # 이미 결과가 있는 decision_id 는 중복 적재 안 함(멱등) — 확인·append 는 락 안에서
+        """결과 1건을 멱등하게 추가한다."""
+        self.log_outcomes((rec,))
+
+    def log_outcomes(self, records: Iterable[dict]) -> int:
+        """한 락으로 기존 결과 ID를 확인하고 신규 결과만 일괄 추가한다."""
+        pending = {}
+        for rec in records:
+            did = rec.get("decision_id")
+            if not did:
+                raise ValueError("outcome 에 decision_id 필수")
+            pending.setdefault(did, rec)
+        if not pending:
+            return 0
         with safe_io.file_write_lock(str(self.outcomes_path)):
-            if any(o.get("decision_id") == rec["decision_id"] for o in self._iter_records(self.outcomes_path)):
-                return
-            self._append_lines(self.outcomes_path, (rec,))
+            for row in self.iter_outcomes():
+                pending.pop(row.get("decision_id"), None)
+                if not pending:
+                    return 0
+            self._append_lines(self.outcomes_path, pending.values())
+        return len(pending)
 
     # ── 조회 ──────────────────────────────────────────────────────────────────
+    def iter_decisions(self) -> Iterator[dict]:
+        return self._iter_records(self.decisions_path)
+
+    def iter_outcomes(self) -> Iterator[dict]:
+        return self._iter_records(self.outcomes_path)
+
     def read_decisions(self) -> list[dict]:
         return list(self._iter_records(self.decisions_path))
 

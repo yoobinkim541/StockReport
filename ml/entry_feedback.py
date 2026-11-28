@@ -19,16 +19,27 @@ import os
 import re
 from collections import Counter
 from datetime import datetime, timezone, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
 import pandas as pd
 
+from ml.entry_intraday_evaluation import (
+    archive_minutes,
+    evaluate_intraday,
+    market_calendar,
+    recent_minutes,
+    regular_session,
+)
 from ml.recommendation_contracts import (
     canonical_horizon,
     canonical_outcome_key,
     dedupe_canonical_outcomes,
+    entry_evaluation_revision,
     finite_json_value,
+    is_current_entry_outcome,
+    outcome_horizon,
 )
 
 logger = logging.getLogger(__name__)
@@ -39,7 +50,8 @@ SURFACE = "entry_signals"
 # the sampling unit explicit for short intraday and swing evaluations.
 HORIZONS = (20, 60, "30m", "1h", "4h", "1d", "3d", "5d", "20d")
 SHORT_HORIZONS = {"30m": 30, "1h": 60, "4h": 240}
-SWING_HORIZONS = {"1d": 1, "3d": 3, "5d": 5, "20d": 20}
+SWING_HORIZONS = {"1d": 1, "3d": 3, "5d": 5, "20d": 20, "60d": 60}
+_DAILY_PRICE_DAYS = 756
 ADJUST_PATH = Path(os.path.expanduser("~/reports/ml-cache/entry_feedback_adjustments.json"))
 MIN_ADJUST_SAMPLES = int(os.getenv("ENTRY_FEEDBACK_ADJUST_MIN_SAMPLES", "30"))
 MIN_FACTOR_SAMPLES = int(os.getenv("ENTRY_FEEDBACK_FACTOR_MIN_SAMPLES", "8"))
@@ -170,17 +182,6 @@ def _evaluation_profile(horizon: int | str) -> str:
     return "short" if _horizon_key(horizon) in SHORT_HORIZONS else "swing"
 
 
-def _session_for_decision(timestamp: str, market: str) -> str:
-    text = str(timestamp or "")
-    if "T" in text:
-        try:
-            hour = int(text.split("T", 1)[1][0:2])
-            return "regular" if 9 <= hour < 16 else "extended"
-        except (ValueError, IndexError):
-            pass
-    return "regular" if market == "KR" else "unknown"
-
-
 def score_to_decision(score, *, source: str, universe: str, date: str | None = None,
                       snapshot_ts: str | None = None, session: str | None = None,
                       evaluation_profile: str = "daily", event_id: str | None = None,
@@ -199,13 +200,15 @@ def score_to_decision(score, *, source: str, universe: str, date: str | None = N
     risk_pct, rr = _reward_risk(score)
     market = _market(score.ticker, score.currency)
     profile = str(evaluation_profile or "daily").strip().lower()
-    current_session = str(session or _session_for_decision(stamp, market)).strip().lower()
+    regular = regular_session(stamp, market)
+    current_session = str(session or ("regular" if regular else "extended")).strip().lower()
     current_event_type = str(event_type or ("enter" if score.signal == "enter" else "signal"))
     if profile == "daily":
         decision_id = _decision_id(d, source, universe, score.ticker)
     else:
+        trade_date = regular[0].date().isoformat() if regular else d
         decision_id = event_id or (
-            f"{d}:{_slug(current_session)}:{_slug(source)}:{_slug(universe)}:{score.ticker}:{_slug(current_event_type)}"
+            f"{trade_date}:{_slug(current_session)}:{_slug(source)}:{_slug(universe)}:{score.ticker}:{_slug(current_event_type)}"
         )
     metadata = {
         "model_version": model_version or os.getenv("ENTRY_MODEL_VERSION", "entry-v1"),
@@ -295,10 +298,15 @@ def record_entry_scores(scores: Iterable, *, source: str = "auto_watch",
     from ml.adaptive import Ledger
 
     ledger = ledger or Ledger(SURFACE)
+    stamp = _now_kst()
+    date = stamp[:10]
+    short_profile = evaluation_profile.strip().lower() in {"short", "intraday"}
     records = []
     for score in scores or []:
+        if short_profile and not regular_session(stamp, _market(score.ticker, score.currency)):
+            continue
         rec = score_to_decision(
-            score, source=source, universe=universe,
+            score, source=source, universe=universe, date=date, snapshot_ts=stamp,
             evaluation_profile=evaluation_profile, session=session,
             event_id=event_id, event_type=event_type,
             model_version=model_version, parameter_version=parameter_version,
@@ -324,13 +332,20 @@ def record_entry_scores(scores: Iterable, *, source: str = "auto_watch",
 
 
 def _outcome_id(decision_id: str, horizon: int | str) -> str:
-    return f"{decision_id}:h{_horizon_key(horizon)}"
+    revision = entry_evaluation_revision(horizon)
+    return f"{decision_id}:h{_horizon_key(horizon)}" + (f"@{revision}" if revision else "")
 
 
 def _base_decision_id(outcome_id: str) -> str:
     if ":h" in str(outcome_id):
         return str(outcome_id).rsplit(":h", 1)[0]
     return str(outcome_id)
+
+
+def _outcome_key(outcome: dict) -> tuple[str, str]:
+    oid = str(outcome.get("decision_id") or "")
+    base_id = outcome.get("base_decision_id") or _base_decision_id(oid)
+    return canonical_outcome_key(base_id, outcome_horizon(outcome))
 
 
 def _max_drawdown(values: list[float]) -> float:
@@ -372,14 +387,16 @@ def _first_touch_details(window: pd.DataFrame, target: float | None,
     path_price = None
     target_minutes = None
     stop_minutes = None
-    for idx, row in window.iloc[1:].iterrows():
-        hi = float(row.get("High", row.get("Close")))
-        lo = float(row.get("Low", row.get("Close")))
+    close = window["Close"]
+    highs = window.get("High", close)
+    lows = window.get("Low", close)
+    for idx, hi, lo in zip(window.index[1:], highs.iloc[1:], lows.iloc[1:]):
+        hit_stop = bool(stop and float(lo) <= stop)
+        hit_target = bool(target and float(hi) >= target)
+        if not (hit_stop or hit_target):
+            continue
         stamp = pd.Timestamp(idx)
-        day = stamp.strftime("%Y-%m-%d")
         elapsed = _elapsed_minutes(origin, stamp)
-        hit_stop = bool(stop and lo <= stop)
-        hit_target = bool(target and hi >= target)
         if hit_stop and stop_minutes is None:
             stop_minutes = elapsed
         if hit_target and target_minutes is None:
@@ -387,8 +404,10 @@ def _first_touch_details(window: pd.DataFrame, target: float | None,
         if path_result == "none" and (hit_stop or hit_target):
             # Intrabar 순서를 알 수 없으므로 같은 봉은 stop 우선이다.
             path_result = "stop" if hit_stop else "target"
-            path_date = day
+            path_date = stamp.strftime("%Y-%m-%d")
             path_price = float(stop if hit_stop else target)
+        if (stop_minutes is not None or not stop) and (target_minutes is not None or not target):
+            break
     return path_result, path_date, path_price, target_minutes, stop_minutes
 
 
@@ -402,55 +421,13 @@ def _intraday_steps(horizon: int | str) -> int | None:
 
 
 def _swing_steps(horizon: int | str) -> int:
-    key = _horizon_key(horizon)
-    return SWING_HORIZONS.get(key, int(key) if key.isdigit() else 20)
+    return SWING_HORIZONS[_horizon_key(horizon)]
 
-
-def _intraday_symbol(symbol: str, market: str) -> str:
-    """intraday provider용 심볼 정규화. 지수·매크로 심볼은 suffix를 붙이지 않는다."""
-    symbol = str(symbol or "").strip()
-    if str(market or "").upper() != "KR":
-        return symbol
-    if symbol.startswith("^") or symbol.endswith((".KS", ".KQ", "=X", "-USD")):
-        return symbol
-    return f"{symbol}.KS"
-
-
-def _intraday_frame(symbol: str, date: str, *, market: str) -> pd.DataFrame:
-    """자체 1분봉을 우선 사용하고 없을 때만 기존 공급자 fetch를 시도한다."""
-    try:
-        from providers.intraday_bars import load_bars
-
-        frame = load_bars(symbol, date, interval="1m", session="all")
-        if isinstance(frame, pd.DataFrame) and not frame.empty:
-            return frame
-    except Exception:
-        pass
-    try:
-        from ml.intraday_signal import fetch_intraday
-        ticker = _intraday_symbol(symbol, market)
-        frame = fetch_intraday(ticker, interval="1m", days=7)
-        return frame if isinstance(frame, pd.DataFrame) else pd.DataFrame()
-    except Exception:
-        return pd.DataFrame()
-
-
-def _parse_snapshot_timestamp(value: object):
-    text = str(value or "").strip()
-    if text.endswith(" KST"):
-        text = text[:-4] + "+09:00"
-    try:
-        return pd.Timestamp(text) if text else None
-    except (TypeError, ValueError):
-        return None
 
 
 # ── outcome 시간창: 종목·벤치마크를 같은 시작/종료 시각으로 평가 ─────────────────
-# 창 안 기대 봉수(1분봉=경과분+1, 일봉=거래일+1) 대비 실제 봉 비율 하한(종목·벤치마크 각각).
+# 창 안 기대 봉수(1분봉=경과분+1, 일봉=거래일+1) 대비 실제 봉 비율 하한.
 MIN_BAR_COVERAGE = 0.5
-# 단기 창의 종료 시각+유예가 지나도 창이 채워지지 않으면(장 경계·결측) invalid. 그 전엔 pending.
-INTRADAY_GRACE = pd.Timedelta(days=1)
-_MARKET_TZ = {"KR": "Asia/Seoul", "US": "America/New_York"}
 
 
 def _now_utc() -> pd.Timestamp:
@@ -465,10 +442,11 @@ def _invalid_window(reason: str) -> dict:
 def _clean_bars(frame: pd.DataFrame | None) -> pd.DataFrame:
     if not isinstance(frame, pd.DataFrame) or frame.empty or "Close" not in frame.columns:
         return pd.DataFrame()
-    out = frame.copy()
+    out = pd.DataFrame(frame, copy=False)
     out.index = pd.DatetimeIndex(out.index)
     out = out[~out.index.duplicated(keep="last")].sort_index()
-    return out[pd.to_numeric(out["Close"], errors="coerce").notna()]
+    close = pd.to_numeric(out["Close"], errors="coerce")
+    return out[(close > 0) & (close < float("inf"))]
 
 
 def _window_payload(window: pd.DataFrame, bwindow: pd.DataFrame, decision: dict, *,
@@ -510,74 +488,22 @@ def _window_payload(window: pd.DataFrame, bwindow: pd.DataFrame, decision: dict,
     }
 
 
-def _default_intraday_result(decision: dict, horizon: int | str) -> dict | None:
-    """단기 horizon = **경과 시간**(분). 종목·벤치마크는 같은 시작/종료 timestamp 로만 비교한다.
-
-    - 시작: snapshot 이후 두 시계열이 모두 가진 첫 봉(종목 첫 봉과 허용오차 이내여야 함).
-    - 종료: 시작+horizon 분에서 허용오차(horizon 10%, 최소 1분) 안의 마지막 공통 봉.
-    - 창이 아직 안 채워짐 → pending(None). 종료+INTRADAY_GRACE 후에도 미충족·종료봉 결측·
-      봉 coverage 부족·시작봉 불일치 → invalid. 봉 개수로 horizon 을 세지 않는다.
-    """
+def _default_intraday_result(decision: dict, horizon: int | str, *, archive_frame=None,
+                             recent_frame=None, now=None) -> dict | None:
     steps = _intraday_steps(horizon)
     if steps is None:
         return None
-    ticker = str(decision.get("ticker") or "")
+    market = str(decision.get("market") or _market(decision.get("ticker") or "")).upper()
     benchmark = str(decision.get("benchmark") or _benchmark(decision))
-    market = str(decision.get("market") or _market(ticker)).upper()
-    date = str(decision.get("date") or _today_kst())[:10]
-    df = _clean_bars(_intraday_frame(ticker, date, market=market))
-    bm = _clean_bars(_intraday_frame(benchmark, date, market="US" if market != "KR" else "KR"))
-    if df.empty or bm.empty:
-        return None
-    tz = df.index.tz or _MARKET_TZ.get(market, "UTC")
-    snapshot = _parse_snapshot_timestamp(decision.get("snapshot_ts"))
-    try:
-        df.index = df.index.tz_localize(tz) if df.index.tz is None else df.index.tz_convert(tz)
-        bm.index = bm.index.tz_localize(tz) if bm.index.tz is None else bm.index.tz_convert(tz)
-        if snapshot is not None:
-            snapshot = snapshot.tz_localize(tz) if snapshot.tzinfo is None else snapshot.tz_convert(tz)
-    except (TypeError, ValueError):
-        return _invalid_window("timezone_unresolved")
-    if snapshot is not None:
-        df = df[df.index >= snapshot]
-        bm = bm[bm.index >= snapshot]
-    span = pd.Timedelta(minutes=steps)
-    tolerance = pd.Timedelta(minutes=max(1, round(steps * 0.1)))
-
-    def not_ready(reason: str, expected_end) -> dict | None:
-        if expected_end is not None and _now_utc() >= pd.Timestamp(expected_end).tz_convert("UTC") + INTRADAY_GRACE:
-            return _invalid_window(reason)
-        return None
-
-    origin = snapshot if snapshot is not None else (df.index[0] if not df.empty else None)
-    if df.empty or bm.empty:
-        return not_ready("no_bars_after_snapshot", None if origin is None else origin + span)
-    common = df.index.intersection(bm.index)
-    if common.empty:
-        return not_ready("no_common_bars", df.index[0] + span)
-    anchor = common[0]
-    if anchor - df.index[0] > tolerance:
-        return _invalid_window("entry_bar_not_aligned")
-    end_target = anchor + span
-    exits = common[(common >= end_target - tolerance) & (common <= end_target)]
-    if exits.empty:
-        if df.index[-1] < end_target or bm.index[-1] < end_target:
-            return not_ready("window_not_covered", end_target)
-        return _invalid_window("exit_bar_missing")
-    exit_at = exits[-1]
-    window = df.loc[anchor:exit_at]
-    bwindow = bm.loc[anchor:exit_at]
-    expected = int(round((exit_at - anchor).total_seconds() / 60)) + 1
-    coverage = min(len(window), len(bwindow)) / max(expected, 1)
-    if coverage < MIN_BAR_COVERAGE:
-        return _invalid_window("insufficient_bar_coverage")
-    out = _window_payload(window, bwindow, decision, stamp_format=None)
-    out["bar_coverage"] = round(coverage, 4)
-    return out
+    return evaluate_intraday(
+        {**decision, "market": market}, steps=steps, benchmark=benchmark,
+        now=_now_utc() if now is None else now, window_payload=_window_payload,
+        min_coverage=MIN_BAR_COVERAGE, archive_frame=archive_frame, recent_frame=recent_frame,
+    )
 
 
-def _daily_bars(frame: pd.DataFrame | None, start: pd.Timestamp) -> pd.DataFrame:
-    """일봉을 tz 제거·날짜 정규화(벽시계 날짜 보존)한 뒤 start 이후만."""
+def _daily_bars(frame: pd.DataFrame | None) -> pd.DataFrame:
+    """일봉을 tz 제거·날짜 정규화(벽시계 날짜 보존)."""
     out = _clean_bars(frame)
     if out.empty:
         return out
@@ -585,17 +511,73 @@ def _daily_bars(frame: pd.DataFrame | None, start: pd.Timestamp) -> pd.DataFrame
     if idx.tz is not None:
         idx = idx.tz_localize(None)
     out.index = idx.normalize()
-    out = out[~out.index.duplicated(keep="last")]
-    return out[out.index >= start]
+    received = frame.attrs.get("provenance", {}).get("received_at")
+    if received:
+        out.attrs["received_at"] = pd.to_datetime(received, utc=True, errors="coerce")
+    return out[~out.index.duplicated(keep="last")]
+
+
+@lru_cache(maxsize=1024)
+def _sixty_session_window(market: str, start: pd.Timestamp):
+    calendar = market_calendar(market)
+    first = calendar.date_to_session(start, direction="next")
+    end = calendar.session_offset(first, 60)
+    return calendar.sessions_in_range(first, end), calendar.session_close(end)
+
+
+def _daily_result(decision: dict, horizon: int | str, prices: dict, *, now: pd.Timestamp) -> dict | None:
+    """일봉 종목·벤치마크의 시작일과 horizon 종료일을 동일하게 맞춘다.
+
+    60d 창은 거래소 캘린더의 실제 60거래일을 센다. 기존 horizon은
+    종목·벤치마크 관측일의 합집합 정의를 유지한다.
+    """
+    steps = _swing_steps(horizon)
+    ticker = decision.get("ticker")
+    benchmark = decision.get("benchmark") or _benchmark(decision)
+    try:
+        start = pd.Timestamp(str(decision.get("date") or "")[:10])
+    except (TypeError, ValueError):
+        return None
+    df, bm = prices.get(ticker), prices.get(benchmark)
+    if df is None or bm is None or df.empty or bm.empty or pd.isna(start):
+        return None
+    df, bm = df.loc[start:], bm.loc[start:]
+    if df.empty or bm.empty:
+        return None
+    if steps == 60:
+        market = str(decision.get("market") or _market(ticker)).upper()
+        calendar, close = _sixty_session_window(market, start)
+        if now < close:
+            return None
+    else:
+        calendar = df.index.union(bm.index)
+        if len(calendar) <= steps:
+            return None
+    anchor, end = calendar[0], calendar[steps]
+    for frame in (df, bm):
+        if anchor not in frame.index:
+            return _invalid_window("start_bar_missing")
+        if steps == 60 and frame.index[-1] == end:
+            received = frame.attrs.get("received_at")
+            if pd.notna(received) and received < close:
+                return None
+        if end not in frame.index:
+            return None if frame.index[-1] < end else _invalid_window("end_bar_missing")
+    window = df.loc[anchor:end]
+    bwindow = bm.loc[anchor:end]
+    if steps == 60:
+        window = window.loc[window.index.isin(calendar)]
+        bwindow = bwindow.loc[bwindow.index.isin(calendar)]
+    coverage = min(len(window), len(bwindow)) / (steps + 1)
+    if coverage < MIN_BAR_COVERAGE:
+        return _invalid_window("insufficient_bar_coverage")
+    out = _window_payload(window, bwindow, decision, stamp_format="%Y-%m-%d")
+    out["bar_coverage"] = round(coverage, 4)
+    out["window_trading_days"] = steps
+    return out
 
 
 def _default_price_result(decision: dict, horizon: int | str) -> dict | None:
-    """결정일 이후 market-aware horizon 수익률/경로 결과 계산.
-
-    종목·벤치마크 관측일의 합집합을 거래일 시계로 쓰고 같은 시작일/종료일(시계상 horizon
-    거래일 뒤)로만 비교한다. 데이터가 아직 그 날까지 없으면 pending, 한쪽이 그 날 이후
-    관측은 있는데 시작/종료일 봉이 없으면(거래정지·결측) invalid, coverage 부족도 invalid.
-    """
     if _intraday_steps(horizon) is not None:
         return _default_intraday_result(decision, horizon)
     from ml.data_pipeline import fetch_prices
@@ -604,33 +586,39 @@ def _default_price_result(decision: dict, horizon: int | str) -> dict | None:
     benchmark = decision.get("benchmark") or _benchmark(decision)
     if not ticker:
         return None
-    steps = _swing_steps(horizon)
-    prices = fetch_prices([ticker, benchmark], days=max(756, steps * 4 + 80))
-    try:
-        start = pd.Timestamp(str(decision.get("date") or "")[:10])
-    except (TypeError, ValueError):
-        return None
-    df = _daily_bars(prices.get(ticker), start)
-    bm = _daily_bars(prices.get(benchmark), start)
-    if df.empty or bm.empty:
-        return None
-    calendar = df.index.union(bm.index)
-    if len(calendar) <= steps:
-        return None
-    anchor, end = calendar[0], calendar[steps]
-    for frame in (df, bm):
-        if anchor not in frame.index:
-            return _invalid_window("start_bar_missing")
-        if end not in frame.index:
-            return None if frame.index[-1] < end else _invalid_window("end_bar_missing")
-    window = df.loc[anchor:end]
-    bwindow = bm.loc[anchor:end]
-    coverage = min(len(window), len(bwindow)) / (steps + 1)
-    if coverage < MIN_BAR_COVERAGE:
-        return _invalid_window("insufficient_bar_coverage")
-    out = _window_payload(window, bwindow, decision, stamp_format="%Y-%m-%d")
-    out["bar_coverage"] = round(coverage, 4)
-    return out
+    prices = fetch_prices(list(dict.fromkeys((ticker, benchmark))), days=_DAILY_PRICE_DAYS)
+    return _daily_result(decision, horizon, {key: _daily_bars(frame) for key, frame in prices.items()}, now=_now_utc())
+
+
+def _backfill_price_fn():
+    """Reuse normalized daily data and minute sources across the same run."""
+    from ml.data_pipeline import fetch_prices
+
+    daily = {}
+    archive = lru_cache(maxsize=128)(archive_minutes)
+    now = _now_utc()
+
+    @lru_cache(maxsize=128)
+    def yahoo(symbol, market):
+        return recent_minutes(symbol, now.strftime("%Y-%m-%d"), market=market)
+
+    def intraday_recent(symbol, date, *, market):
+        return yahoo(symbol, market)
+
+    def price_result(decision, horizon):
+        if _intraday_steps(horizon) is not None:
+            return _default_intraday_result(
+                decision, horizon, archive_frame=archive, recent_frame=intraday_recent, now=now,
+            )
+        ticker = decision["ticker"]
+        benchmark = decision.get("benchmark") or _benchmark(decision)
+        missing = [key for key in dict.fromkeys((ticker, benchmark)) if key not in daily]
+        if missing:
+            fetched = fetch_prices(missing, days=_DAILY_PRICE_DAYS)
+            daily.update((key, _daily_bars(fetched.get(key))) for key in missing)
+        return _daily_result(decision, horizon, daily, now=now)
+
+    return price_result
 
 
 def _diagnose(decision: dict, outcome: dict) -> tuple[str, list[str], str]:
@@ -691,11 +679,14 @@ def _is_pending_result(result: object) -> bool:
 
 def build_outcome(decision: dict, horizon: int | str, result: dict) -> dict:
     """Keep immature data pending and retain corrupt evaluable data as invalid."""
+    revision = entry_evaluation_revision(horizon)
+    provenance = {"evaluation_revision": revision} if revision else {}
     if _is_pending_result(result):
         return {
             "decision_id": _outcome_id(decision.get("id", "unknown"), horizon),
             "base_decision_id": decision.get("id"), "ticker": decision.get("ticker"),
             "horizon": _horizon_value(horizon), "status": "pending",
+            **provenance,
             "quality_reason": (result or {}).get("status") if isinstance(result, dict) else "missing_price_data",
         }
     window_reason = result.get("quality_reason") if result.get("status") == "invalid" else None
@@ -707,6 +698,7 @@ def build_outcome(decision: dict, horizon: int | str, result: dict) -> dict:
             **result, "decision_id": _outcome_id(decision.get("id", "unknown"), horizon),
             "base_decision_id": decision.get("id"), "ticker": decision.get("ticker"),
             "horizon": _horizon_value(horizon), "status": "invalid", "success": None,
+            **provenance,
             "fwd_ret": result.get("stock_ret"), "fwd_excess": None,
             "quality_reason": window_reason or "invalid_fields:" + ",".join(invalid),
             "diagnosis": "invalid_outcome_window" if window_reason else "invalid_price_or_path_data",
@@ -741,6 +733,7 @@ def build_outcome(decision: dict, horizon: int | str, result: dict) -> dict:
         "base_decision_id": decision["id"],
         "ticker": decision.get("ticker"),
         "horizon": horizon_key,
+        **provenance,
         "evaluation_profile": decision.get("evaluation_profile") or _evaluation_profile(horizon),
         "market": decision.get("market") or _market(str(decision.get("ticker") or "")),
         "status": "matured",
@@ -749,7 +742,10 @@ def build_outcome(decision: dict, horizon: int | str, result: dict) -> dict:
         "exit_date": result.get("exit_date"),
         "entry_price_actual": round(float(result["entry_price_actual"]), 4),
         "exit_price": round(float(result["exit_price"]), 4),
-        **{key: result[key] for key in ("benchmark_entry", "benchmark_exit") if key in result},
+        **{key: result[key] for key in (
+            "benchmark_entry", "benchmark_exit", "benchmark_entry_date", "benchmark_exit_date",
+            "bar_coverage", "window_trading_days", "evaluated_minutes", "evaluation_session_date", "bar_source",
+        ) if key in result},
         "fwd_ret": round(stock_ret, 5),
         "benchmark": decision.get("benchmark") or _benchmark(decision),
         "benchmark_ret": round(bench_ret, 5),
@@ -807,19 +803,13 @@ def backfill_outcomes(*, ledger=None, horizons: tuple[int | str, ...] = HORIZONS
 
     ledger = ledger or Ledger(SURFACE)
     use_default_price_fn = price_fn is None
-    price_fn = price_fn or _default_price_result
+    price_fn = price_fn or _backfill_price_fn()
     done = {
-        canonical_outcome_key(
-            o.get("base_decision_id") or _base_decision_id(str(o.get("decision_id") or "")),
-            o.get("horizon") or (
-                str(o.get("decision_id") or "").rsplit(":h", 1)[1]
-                if ":h" in str(o.get("decision_id") or "") else ""
-            ),
-        )
-        for o in ledger.read_outcomes()
+        _outcome_key(o) for o in ledger.iter_outcomes()
+        if o.get("status") != "pending" and is_current_entry_outcome(o)
     }
-    added = 0
-    for decision in ledger.read_decisions():
+    pending = []
+    for decision in ledger.iter_decisions():
         if not decision.get("id") or not decision.get("ticker"):
             continue
         for horizon in horizons:
@@ -836,9 +826,9 @@ def backfill_outcomes(*, ledger=None, horizons: tuple[int | str, ...] = HORIZONS
             outcome = build_outcome(decision, horizon, result)
             if outcome.get("status") not in {"matured", "invalid"}:
                 continue
-            ledger.log_outcome(outcome)
+            pending.append(outcome)
             done.add(outcome_key)
-            added += 1
+    added = ledger.log_outcomes(pending)
     if added:
         logger.info("진입 후보 outcome 백필: %d건", added)
     return added
@@ -849,25 +839,24 @@ def training_rows(*, ledger=None, horizon: int | str = 20) -> list[dict]:
     from ml.adaptive import Ledger
 
     ledger = ledger or Ledger(SURFACE)
-    decisions = {d.get("id"): d for d in ledger.read_decisions() if d.get("id")}
-    rows = []
     target_horizon = _horizon_key(horizon)
-    outcomes = dedupe_canonical_outcomes(ledger.read_outcomes())
+    outcomes = dedupe_canonical_outcomes(
+        o for o in ledger.iter_outcomes()
+        if _outcome_key(o)[1] == target_horizon and is_current_entry_outcome(o)
+    )
+    eligible = {}
     for outcome in outcomes:
         if (outcome.get("status") not in {None, "matured"}
                 or not isinstance(outcome.get("success"), bool)
                 or _invalid_outcome_fields(outcome, returns=("fwd_ret", "fwd_excess", "benchmark_ret"))):
             continue
-        oid = str(outcome.get("decision_id") or "")
-        base_id = outcome.get("base_decision_id") or _base_decision_id(oid)
-        outcome_horizon = outcome.get("horizon")
-        if outcome_horizon is None and ":h" in oid:
-            outcome_horizon = oid.rsplit(":h", 1)[1]
-        if canonical_outcome_key(base_id, outcome_horizon or "")[1] != target_horizon:
-            continue
-        decision = decisions.get(base_id)
-        if decision:
-            rows.append({**decision, **outcome, "base_decision_id": base_id})
+        eligible[_outcome_key(outcome)[0]] = outcome
+    if not eligible:
+        return []
+    rows = [
+        {**decision, **eligible[base_id], "base_decision_id": base_id}
+        for decision in ledger.iter_decisions() if (base_id := decision.get("id")) in eligible
+    ]
     rows.sort(key=lambda r: (str(r.get("date") or ""), str(r.get("ticker") or "")))
     return rows
 

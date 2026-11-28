@@ -59,6 +59,11 @@ def train(tmp_path, decisions, outcomes, **kwargs):
         min_samples=4, min_bin_size=2, min_holdout_samples=2, **kwargs)
 
 
+def revised_labels(rows, horizon="60d"):
+    return [{**r, "decision_id": r["decision_id"].replace(":h20", f":h{horizon}@v2"),
+             "horizon": horizon, "evaluation_revision": "v2"} for r in rows]
+
+
 def load(tmp_path, **kwargs):
     return calibration.load_accepted_calibrator(
         "entry_signals", "20d", "US", kwargs.pop("model_version", "m1"),
@@ -92,13 +97,34 @@ def test_canonical_horizons_dedupe_without_cross_horizon_labels(tmp_path, fitted
     decisions, outcomes = records()
     outcomes += [{**o, "decision_id": o["decision_id"] + "d", "horizon": "20d"}
                  for o in list(outcomes)]
-    outcomes += [{**o, "decision_id": o["decision_id"].replace("h20", "h60"), "horizon": 60}
-                 for o in outcomes[:10]]
+    outcomes += revised_labels(outcomes[:10])
     artifacts = train(tmp_path, decisions, outcomes)
     assert {a["scope"]["horizon"] for a in artifacts} == {"20d", "60d"}
     assert all(a["counts"]["joined"] == 10 for a in artifacts)
     assert sum(a["counts"]["duplicate_outcomes"] for a in artifacts) == 10
     assert len(list(tmp_path.glob("*.json"))) == 2
+
+
+@pytest.mark.parametrize("horizon", ["30m", "1h", "4h", "60d"])
+def test_entry_calibration_excludes_old_evaluation_and_rejects_old_artifact(tmp_path, fitted, horizon):
+    decisions, outcomes = records()
+    legacy = [{**r, "decision_id": r["decision_id"].replace(":h20", f":h{horizon}"),
+               "horizon": horizon, "fwd_excess": 123} for r in outcomes]
+    old, = train(tmp_path, decisions, legacy)
+    assert old["counts"]["joined"] == 0
+    assert old["rejections"]["superseded_evaluation"] == len(legacy)
+    assert fitted == []
+
+    artifact, = train(tmp_path, decisions, legacy + revised_labels(outcomes, horizon))
+    assert artifact["counts"]["joined"] == len(outcomes)
+    assert sum(row["positive_excess"] for row in fitted[0][0]) == len(outcomes) // 2
+    assert artifact["evaluation_revision"] == "v2"
+    args = ("entry_signals", horizon, "US", "m1", "p1", NOW)
+    assert calibration.load_accepted_calibrator(*args, base_dir=tmp_path) == artifact
+    path = next(tmp_path.glob("*.json"))
+    artifact.pop("evaluation_revision")
+    path.write_text(json.dumps(artifact))
+    assert calibration.load_accepted_calibrator(*args, base_dir=tmp_path) is None
 
 
 def test_versions_separate_scopes_and_reader_matches_scale(tmp_path, fitted):
@@ -349,8 +375,7 @@ def test_raw_training_and_holdout_scores_both_require_declared_scale(tmp_path, f
 
 def test_scope_limit_rejects_before_any_artifact_write(tmp_path, fitted):
     d, o = records()
-    o += [{**r, "decision_id": r["decision_id"].replace("h20", "h60"), "horizon": 60}
-          for r in list(o)]
+    o += revised_labels(o)
     with pytest.raises(ValueError, match="max_scopes"):
         train(tmp_path, d, o, max_scopes=1)
     assert not list(tmp_path.glob("*.json"))
@@ -385,8 +410,7 @@ def test_horizon_specific_decisions_join_only_their_own_labels(tmp_path, fitted)
     d, o = records()
     decisions = [{**r, "id": r["id"] + ":h20", "raw_score": .2} for r in d]
     decisions += [{**r, "id": r["id"] + ":h60", "raw_score": .8} for r in d]
-    outcomes = o + [{**r, "decision_id": r["decision_id"].replace(":h20", ":h60"), "horizon": 60}
-                    for r in o]
+    outcomes = o + revised_labels(o)
     artifacts = train(tmp_path, decisions, outcomes)
     assert all(a["counts"]["joined"] == 10 for a in artifacts)
     assert {r["raw_score"] for r in fitted[0][0]} == {.2}

@@ -58,8 +58,10 @@ def main() -> int:
 
         try:
             from ml.adaptive.ledger import Ledger
+            from ml.recommendation_contracts import is_current_entry_outcome
             from reports.recommendation_health import collect, format_report
-            recommendation_health = format_report(collect(outcomes=Ledger("entry_signals").read_outcomes()))
+            outcomes = [o for o in Ledger("entry_signals").iter_outcomes() if is_current_entry_outcome(o)]
+            recommendation_health = format_report(collect(outcomes=outcomes))
         except Exception as exc:
             recommendation_health = f"Recommendation health: unavailable ({type(exc).__name__})"
 

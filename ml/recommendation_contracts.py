@@ -13,6 +13,9 @@ _HORIZON_ALIASES = {
     "60d": "60d",
 }
 
+ENTRY_EVALUATION_REVISION = "v2"
+_REVISED_ENTRY_HORIZONS = frozenset({"30m", "1h", "4h", "60d"})
+
 
 def canonical_horizon(value: int | str) -> str:
     """Return the stable string spelling for a feedback horizon."""
@@ -48,12 +51,31 @@ def _base_decision_id(row: Mapping) -> str:
     return decision_id.rsplit(":h", 1)[0] if ":h" in decision_id else decision_id
 
 
-def _row_horizon(row: Mapping) -> str:
+def outcome_horizon(row: Mapping) -> str:
+    horizon = raw_outcome_horizon(row)
+    return canonical_horizon(horizon) if horizon not in (None, "") else ""
+
+
+def raw_outcome_horizon(row: Mapping) -> int | str:
     horizon = row.get("horizon")
     if horizon is not None:
-        return canonical_horizon(horizon)
-    decision_id = str(row.get("decision_id") or "")
-    return canonical_horizon(decision_id.rsplit(":h", 1)[1]) if ":h" in decision_id else ""
+        return horizon
+    _, separator, suffix = str(row.get("decision_id") or "").rpartition(":h")
+    return suffix.partition("@")[0] if separator else ""
+
+
+def entry_evaluation_revision(horizon: int | str) -> str | None:
+    return ENTRY_EVALUATION_REVISION if canonical_horizon(horizon) in _REVISED_ENTRY_HORIZONS else None
+
+
+def is_current_entry_outcome(row: Mapping) -> bool:
+    horizon = outcome_horizon(row)
+    revision = entry_evaluation_revision(horizon)
+    if revision is None:
+        return True
+    _, separator, suffix = str(row.get("decision_id") or "").rpartition(":h")
+    return bool(separator and suffix == f"{horizon}@{revision}"
+                and row.get("evaluation_revision") == revision)
 
 
 def canonical_outcome_key(base_decision_id: str, horizon: int | str) -> tuple[str, str]:
@@ -65,13 +87,9 @@ def dedupe_canonical_outcomes(rows: Iterable[dict]) -> list[dict]:
     winners: dict[tuple[str, str], tuple[tuple[int, int, str, int], dict]] = {}
     for index, row in enumerate(rows):
         base_id = _base_decision_id(row)
-        horizon = _row_horizon(row)
+        horizon = outcome_horizon(row)
         key = canonical_outcome_key(base_id, horizon)
-        raw_horizon = row.get("horizon")
-        if raw_horizon is None:
-            decision_id = str(row.get("decision_id") or "")
-            raw_horizon = decision_id.rsplit(":h", 1)[1] if ":h" in decision_id else ""
-        raw_horizon = str(raw_horizon).strip().lower()
+        raw_horizon = str(raw_outcome_horizon(row)).strip().lower()
         is_canonical = int(raw_horizon == horizon)
         is_valid = int(str(row.get("status") or "").lower() == "matured")
         matured_at = str(row.get("matured_at") or "")
