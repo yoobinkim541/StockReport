@@ -242,6 +242,7 @@ def test_intraday_bar_loader_attaches_replayable_snapshot_without_forward_fill(t
 
 def test_bulk_intraday_loader_reads_multiple_symbols_and_dates_into_separate_frames(tmp_path):
     from providers import intraday_bars
+    from providers.realtime_quotes import WS_SCHEMA
 
     rows = []
     for date, offset in (("2026-08-27", 0), ("2026-08-28", 10)):
@@ -250,10 +251,11 @@ def test_bulk_intraday_loader_reads_multiple_symbols_and_dates_into_separate_fra
                 "ts": f"{date}T09:00:00-04:00", "epoch_min": 1000 + offset,
                 "symbol": symbol, "market": "US", "o": price, "h": price + 1,
                 "l": price - 1, "c": price + 0.5, "v": 100, "n": 3, "src": "kis_ws",
-                "session": "regular",
+                "session": "regular", "wire_schema": WS_SCHEMA,
             })
     path = intraday_bars.bar_path("2026-08-27", tmp_path)
-    path.write_text("\n".join(json.dumps(row) for row in rows[:2]) + "\n", encoding="utf-8")
+    legacy = dict(rows[0], wire_schema=1, c=1.0, epoch_min=999)
+    path.write_text("\n".join(json.dumps(row) for row in [legacy, *rows[:2]]) + "\n", encoding="utf-8")
     path = intraday_bars.bar_path("2026-08-28", tmp_path)
     path.write_text("\n".join(json.dumps(row) for row in rows[2:]) + "\n", encoding="utf-8")
 
@@ -265,6 +267,7 @@ def test_bulk_intraday_loader_reads_multiple_symbols_and_dates_into_separate_fra
     assert len(loaded["AAPL"]) == 2
     assert len(loaded["MSFT"]) == 2
     assert loaded["AAPL"]["Close"].tolist() == [100.5, 110.5]
+    assert '"wire_schema": 1' in intraday_bars.bar_path("2026-08-27", tmp_path).read_text()
     assert loaded["MSFT"].attrs["data_snapshot"].symbols == ["MSFT"]
 
 

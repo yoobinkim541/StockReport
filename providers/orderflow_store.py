@@ -12,6 +12,7 @@ from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
 import safe_io
+from providers.realtime_quotes import WS_SCHEMA
 
 
 EVENT_VERSION = 1
@@ -113,6 +114,7 @@ class OrderFlowRecorder:
             "exchange_at": exchange_at,
             "session_date": _session_date(normalized_market, received, exchange_at),
             "source": str(record.get("source") or "kis_ws"),
+            "wire_schema": WS_SCHEMA,
             "delayed": bool(delayed),
         }
         if kind == "trade":
@@ -332,6 +334,7 @@ def load_event_window(
             payload = payload[newline + 1:] if newline >= 0 else b""
         raw_lines = payload.splitlines()
         rows: list[dict[str, Any]] = []
+        excluded = 0
         for raw_line in raw_lines[-bounded_limit:]:
             try:
                 line = raw_line.decode("utf-8")
@@ -341,14 +344,21 @@ def load_event_window(
                 row = json.loads(line)
             except (TypeError, ValueError):
                 continue
-            if row.get("version") == EVENT_VERSION and base_symbol(str(row.get("symbol") or "")) == target:
-                rows.append(row)
+            if not isinstance(row, dict) or row.get("version") != EVENT_VERSION or base_symbol(str(row.get("symbol") or "")) != target:
+                continue
+            if row.get("market") == "US" and row.get("source") == "kis_ws" and row.get("wire_schema") != WS_SCHEMA:
+                excluded += 1
+                continue
+            rows.append(row)
         metadata.update({
             "file_bytes": file_bytes,
             "scanned_bytes": scanned_bytes,
             "returned_events": len(rows),
             "truncated": bool(start > 0 or len(raw_lines) > bounded_limit),
         })
+        if excluded:
+            metadata["capture_complete"] = False
+            metadata["excluded_legacy_events"] = excluded
         return rows, metadata
     except OSError:
         return [], metadata

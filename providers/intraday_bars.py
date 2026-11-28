@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 from ohlc_utils import normalize_ohlc_frame
 from ml.strategy_studio.profiles import profile_health
+from providers.realtime_quotes import WS_SCHEMA
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +203,8 @@ class BarAggregator:
                 market=cur["market"],
                 profile=_profile_for_market(cur["market"]),
             ),
-            "v_partial": bool(cur["v_partial"]), "v_anom": bool(v_anom), "src": "kis_ws",
+            "v_partial": bool(cur["v_partial"]), "v_anom": bool(v_anom),
+            "src": "kis_ws", "wire_schema": WS_SCHEMA,
         })
 
     def roll(self, now_epoch: float) -> list[dict]:
@@ -267,6 +269,9 @@ def _read_rows_by_symbol(date_utc: str, *, base_dir: Path | str | None = None) -
                 except ValueError:
                     continue
                 if not isinstance(r, dict):
+                    continue
+                # US v1 decoded the session low as the last trade and the wrong volume fields.
+                if r.get("market") == "US" and r.get("src") == "kis_ws" and r.get("wire_schema") != WS_SCHEMA:
                     continue
                 grouped["__all__"].append(r)
                 grouped.setdefault(base_symbol(r.get("symbol", "")), []).append(r)

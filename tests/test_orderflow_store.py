@@ -150,6 +150,21 @@ def test_append_and_load_are_symbol_filtered_and_byte_bounded(tmp_path):
     assert all(json.loads(line)["version"] == 1 for line in before_aapl.splitlines())
 
 
+def test_old_us_decoding_is_excluded_without_rewriting_orderflow(tmp_path):
+    recorder = orderflow_store.OrderFlowRecorder()
+    event = recorder.capture({"symbol": "CONL", "kind": "trade", "price": 5.54},
+                             received_at=100, market="US")
+    day = "2026-08-09"
+    orderflow_store.append_events([dict(event, wire_schema=1, price=2399.0), event],
+                                  base_dir=tmp_path, date_utc=day)
+    path = orderflow_store.event_path(day, "CONL", tmp_path)
+    before = path.read_bytes()
+    rows, meta = orderflow_store.load_event_window("CONL", day, base_dir=tmp_path)
+    assert [row["price"] for row in rows] == [5.54]
+    assert meta["capture_complete"] is False and meta["excluded_legacy_events"] == 1
+    assert path.read_bytes() == before
+
+
 def test_append_partitions_events_by_exchange_session_date(tmp_path):
     events = [
         {"version": 1, "event_type": "trade", "symbol": "AAPL",
