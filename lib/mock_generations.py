@@ -60,6 +60,36 @@ def is_valid_snapshot(row: dict) -> bool:
             and positive_float(row.get("nav")) is not None)
 
 
+def _session_info(collection: str, row: dict):
+    if collection not in ("kr_mock_history", "us_mock_history"):
+        return None
+    from lib.market_sessions import snapshot_session
+
+    return snapshot_session(collection[:2].upper(), str(row.get("date") or ""))
+
+
+def snapshot_day(row: dict) -> str:
+    return row.get("market_date") or str(row.get("date") or "")[:10]
+
+
+def previous_day_nav(snaps: list[dict], day: str) -> float | None:
+    previous = [r for r in snaps if snapshot_day(r) < day]
+    if not previous:
+        return None
+    last_day = max(map(snapshot_day, previous))
+    latest = [r for r in previous if snapshot_day(r) == last_day]
+    eod = [r for r in latest if r.get("at") == "eod"]
+    return float((eod or latest)[-1]["nav"])
+
+
+def verified_costs(rows: list[dict]) -> list[dict]:
+    from lib.mock_fills import order_rows
+
+    active = active_rows(rows)
+    return [r for r in order_rows("", active) + [r for r in active if r.get("kind") == "cost"]
+            if r.get("basis") == "broker_fill"]
+
+
 def active_snapshots(collection: str, *, store_module=None) -> list[dict]:
     """현재 세대(가장 최근 경계 이후)의 유효 NAV 스냅샷만 반환. 경계가 없으면 전체 히스토리."""
     store_module = store_module or _store()
@@ -105,6 +135,8 @@ def balance_problem(bal: dict | None) -> str | None:
     if not bal.get("ok"):
         return "balance_failed"
     if positive_float(bal.get("nav")) is None:
+        if cash_error := str(bal.get("cash_error") or "").strip():
+            return f"cash_unavailable: {cash_error}"
         return "nav_missing"
     return None
 
@@ -162,6 +194,11 @@ def record_snapshot(
     store_module = store_module or _store()
     now = now or datetime.now(KST).strftime("%Y-%m-%d %H:%M")
     base = {"date": now, **({"at": at} if at else {})}
+    session = _session_info(collection, base)
+    if session:
+        base["market_date"] = session[0].isoformat()
+        if not session[1]:
+            return {"recorded": False, "reason": "non_trading_day", "reset": None}
     held = _held_count(positions)
     nav_f = positive_float(nav)
     reason = problem or (None if nav_f is not None else "nav_missing")
@@ -196,6 +233,10 @@ def latest_failure(collection: str, *, store_module=None) -> dict | None:
     found = None
     for row in store_module.all(collection):
         kind = row.get("kind")
+        if kind in (SNAPSHOT_KIND, SNAPSHOT_FAILED_KIND):
+            session = _session_info(collection, row)
+            if session and not session[1]:
+                continue
         if kind == SNAPSHOT_KIND and is_valid_snapshot(row):
             found = None
         elif kind == SNAPSHOT_FAILED_KIND:
@@ -287,7 +328,11 @@ def generation_segments(collection: str, *, store_module=None) -> list[dict]:
                 generation += 1
             continue
         if is_valid_snapshot(row):
-            current.append({**row, "nav": positive_float(row.get("nav"))})
+            session = _session_info(collection, row)
+            if session and not session[1]:
+                continue
+            data = {"market_date": session[0].isoformat()} if session else {}
+            current.append({**row, **data, "nav": positive_float(row.get("nav"))})
 
     segments.append({"generation": generation, "snapshots": current})
     return segments
@@ -311,8 +356,8 @@ def _segment_summary(snaps: list[dict], *, max_drawdown_fn) -> dict:
     mdd_pct = max_drawdown_fn(nav_series) * 100.0 if len(nav_series) >= 2 else 0.0
     cum_return_pct = (final_nav / inception_nav - 1.0) * 100.0 if inception_nav else 0.0
     return {
-        "start_date": str(snaps[0].get("date") or "")[:10] or None,
-        "end_date": str(snaps[-1].get("date") or "")[:10] or None,
+        "start_date": snapshot_day(snaps[0]) or None,
+        "end_date": snapshot_day(snaps[-1]) or None,
         "n_snapshots": len(snaps),
         "inception_nav": inception_nav,
         "final_nav": final_nav,
@@ -339,7 +384,7 @@ def generation_rollup(collection: str, *, store_module=None,
     current_summary = _segment_summary(current, max_drawdown_fn=max_drawdown_fn)
     current_summary["generation"] = generation_count(collection, store_module=store_module)
     if current_summary["nav_series"]:
-        prev_nav = current_summary["nav_series"][-2] if len(current_summary["nav_series"]) >= 2 else None
+        prev_nav = previous_day_nav(current, snapshot_day(current[-1]))
         current_summary["nav"] = current_summary["final_nav"]
         current_summary["day_return_pct"] = (
             (current_summary["final_nav"] / prev_nav - 1.0) * 100.0 if prev_nav else 0.0
@@ -361,11 +406,12 @@ def generation_rollup(collection: str, *, store_module=None,
             continue
         if lifetime_base_nav is None:
             lifetime_base_nav = seg_base
-            lifetime_start = str(snaps[0].get("date") or "")[:10] or None
+            lifetime_start = snapshot_day(snaps[0]) or None
         for snap in snaps:
             stitched_nav = lifetime_base_nav * growth * (float(snap["nav"]) / seg_base)
             lifetime_series.append({
                 "date": str(snap.get("date", "")),
+                "market_date": snapshot_day(snap),
                 "generation": seg.get("generation"),
                 "nav": stitched_nav,
                 "raw_nav": float(snap["nav"]),
@@ -377,7 +423,7 @@ def generation_rollup(collection: str, *, store_module=None,
         lifetime_summary = {
             "generation": generation_count(collection, store_module=store_module),
             "start_date": lifetime_start,
-            "end_date": str(lifetime_series[-1]["date"])[:10],
+            "end_date": snapshot_day(lifetime_series[-1]),
             "n_snapshots": len(lifetime_series),
             "inception_nav": lifetime_base_nav,
             "final_nav": lifetime_navs[-1],

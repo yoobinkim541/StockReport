@@ -235,6 +235,16 @@ def spread_bps(best_bid, best_ask) -> float | None:
     return (best_ask - best_bid) / mid * 10_000
 
 
+def validated_spread(orderbook: dict | None, reference: float | None) -> float | None:
+    bid = (orderbook or {}).get("best_bid")
+    ask = (orderbook or {}).get("best_ask")
+    if not bid or not ask or not math.isfinite(bid) or not math.isfinite(ask) or not 0 < bid <= ask:
+        return None
+    if reference and any(abs(px / reference - 1) > 0.15 for px in (bid, ask)):
+        return None
+    return ask - bid
+
+
 def spread_cap_bps(price: float, market: str, cap_bps: float) -> float:
     """유효 스프레드 상한 — KR 은 호가단위상 1틱이 이미 수십 bps 일 수 있어 max(2틱, cap)."""
     if market.upper() == "KR" and price > 0:
@@ -394,12 +404,13 @@ def virtual_fill(side: str, best_bid, best_ask, last_price, market: str) -> tupl
     반환 (체결가, 페널티/주) | None(가격 원천 전무). 호가 없으면 last + 2틱 페널티.
     """
     buy = side == "buy"
-    px = (best_ask if buy else best_bid) or last_price
-    if not px or px <= 0:
+    ref = last_price if last_price and math.isfinite(last_price) and last_price > 0 else None
+    spread = validated_spread({"best_bid": best_bid, "best_ask": best_ask}, ref)
+    if spread is None:
+        best_bid = best_ask = None
+    px = (best_ask if buy else best_bid) or ref
+    if px is None:
         return None
     tick = tick_size(px, market)
-    if best_bid and best_ask and best_ask >= best_bid:
-        penalty = (best_ask - best_bid) / 2.0 + tick
-    else:
-        penalty = 2.0 * tick                                  # 호가 미상 — 보수 가산
+    penalty = (spread / 2.0 + tick) if spread is not None else 2.0 * tick
     return float(px), float(penalty)

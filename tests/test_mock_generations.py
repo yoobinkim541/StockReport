@@ -140,8 +140,8 @@ def test_generation_rollup_stitches_lifetime_curve_across_boundaries():
     store.append("kr_mock_history", _snap("2026-01-05 06:40", 10_000_000))
     store.append("kr_mock_history", _snap("2026-01-06 06:40", 8_000_000))
     store.append("kr_mock_history", {"date": "2026-04-03 06:40", "kind": "generation_boundary", "generation": 1})
-    store.append("kr_mock_history", _snap("2026-04-04 06:40", 10_000_000))
-    store.append("kr_mock_history", _snap("2026-04-05 06:40", 11_000_000))
+    store.append("kr_mock_history", _snap("2026-04-06 15:40", 10_000_000))
+    store.append("kr_mock_history", _snap("2026-04-07 15:40", 11_000_000))
 
     roll = mock_generations.generation_rollup(
         "kr_mock_history",
@@ -370,7 +370,7 @@ def test_a_exec_fix2_legacy_duplicate_empty_boundary_adds_no_fake_point():
 
 def test_a_exec_fix2_rollup_ignores_invalid_snapshots():
     store = _FakeStore()
-    store.append("us_mock_history", {"date": "2026-08-24 06:40", "kind": "snapshot", "nav": 100.0, "cash": 50.0})
+    store.append("us_mock_history", {"date": "2026-08-22 06:40", "kind": "snapshot", "nav": 100.0, "cash": 50.0})
     store.append("us_mock_history", {"date": "2026-08-25 00:03", "kind": "snapshot", "nav": None, "cash": None})
     store.append("us_mock_history", {"date": "2026-08-25 00:04", "kind": "snapshot", "nav": 0.0, "cash": 0.0})
     store.append("us_mock_history", {"date": "2026-08-25 00:05", "kind": "snapshot", "nav": float("nan")})
@@ -406,7 +406,7 @@ def test_a_exec_fix2_failed_balance_is_recorded_as_event_not_snapshot():
 
 def test_a_exec_fix2_half_balance_without_cash_is_rejected():
     store = _FakeStore()
-    store.append("us_mock_history", {"date": "2026-08-24 06:40", "kind": "snapshot", "nav": 200_000.0,
+    store.append("us_mock_history", {"date": "2026-08-22 06:40", "kind": "snapshot", "nav": 200_000.0,
                                      "cash": 100_000.0, "positions": 4})
 
     res = mock_generations.record_snapshot(

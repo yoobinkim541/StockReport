@@ -55,6 +55,14 @@ def read_learning(surface: str, base_dir: str | None = None) -> list[dict]:
                         continue
     except Exception:
         return []
+    if surface.endswith("_intraday"):
+        from lib.intraday_integrity import quarantine
+        from ml.adaptive.ledger import Ledger
+
+        incident = quarantine(Ledger(surface, base_dir=base_dir))
+        if incident:
+            out = [row for row in out if row.get("data_revision") == incident["revision"]
+                   or row.get("date", "") < incident["invalidated_after"]]
     return out
 
 

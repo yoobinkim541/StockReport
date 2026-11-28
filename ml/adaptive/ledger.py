@@ -138,7 +138,13 @@ class Ledger:
 
     def training_set(self) -> list[dict]:
         """결정 ⋈ 결과 (보상 성숙분만). 각 행 = {**decision, **outcome}."""
-        outcomes = {o["decision_id"]: o for o in self.read_outcomes() if o.get("decision_id")}
+        if self.surface.endswith("_intraday"):
+            from lib.intraday_integrity import effective_outcomes
+
+            records = effective_outcomes(self)
+        else:
+            records = self.read_outcomes()
+        outcomes = {o["decision_id"]: o for o in records if o.get("decision_id")}
         rows = []
         for d in self.read_decisions():
             o = outcomes.get(d.get("id"))

@@ -43,7 +43,7 @@ def test_ticker_matching_handles_kr_suffix(isolated_db):
     assert T.trades_for_ticker("005930.KS")[0]["symbol"] == "005930"
 
 
-def test_include_mock_filter(isolated_db):
+def test_unverified_old_mock_marker_is_hidden_and_shadow_is_optional(isolated_db):
     T.record_trade(
         ticker="MSFT", side="buy", qty=1, price=420,
         account="us_mock", source="kis_mock", timestamp="2026-07-07T10:00:00",
@@ -52,7 +52,9 @@ def test_include_mock_filter(isolated_db):
         ticker="MSFT", side="buy", qty=1, price=421,
         account="manual", source="manual_holding", timestamp="2026-07-07T11:00:00",
         event_id="manual-2")
-    assert len(T.trades_for_ticker("MSFT")) == 2
+    T.record_trade(ticker="MSFT", side="buy", qty=1, price=421.5, account="shadow",
+                   source="intraday_mock", timestamp="2026-07-07T12:00:00", event_id="shadow-1")
+    assert [r["event_id"] for r in T.trades_for_ticker("MSFT")] == ["manual-2", "shadow-1"]
     rows = T.trades_for_ticker("MSFT", include_mock=False)
     assert len(rows) == 1
     assert rows[0]["source"] == "manual_holding"

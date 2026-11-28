@@ -26,6 +26,7 @@ import sys
 import time
 from base64 import b64decode
 from collections import deque
+from math import isfinite
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -117,13 +118,13 @@ _KR_TRADE_SIZE_IDX, _KR_TRADE_VOL_IDX = 12, 13
 _KR_ASK_TIME_IDX = 1
 _KR_ASK_BASE = {"ask1": 3, "bid1": 13, "askq1": 23, "bidq1": 33}  # 10단계 연속
 # 美 (공식 컬럼 확정 — koreainvestment/open-trading-api):
-#   HDFSCNT0 체결: XYMD[3]·XHMS[4]·LAST[10]·EVOL[18](개별)·TVOL[19](누적)
-#   HDFSASP0 호가: PBID1[10]·PASK1[11]·VBID1[12]·VASK1[13] (미국 무료 실시간 1호가)
-_US_TRADE_DATE_IDX, _US_TRADE_TIME_IDX = 3, 4
-_US_TRADE_PRICE_IDX, _US_TRADE_SIZE_IDX, _US_TRADE_VOL_IDX = 10, 18, 19
-_US_ASK_BID_IDX, _US_ASK_ASK_IDX = 10, 11
-_US_ASK_BIDQ_IDX, _US_ASK_ASKQ_IDX = 12, 13
-_US_ASK_DATE_IDX, _US_ASK_TIME_IDX = 2, 3
+#   HDFSCNT0: RSYM[0]·SYMB[1]·XYMD[4]·XHMS[5]·LAST[11]·EVOL[19]·TVOL[20].
+#   HDFSASP0: RSYM[0]·SYMB[1]·XYMD[3]·XHMS[4]·PBID1[11]·PASK1[12]·VBID1[13]·VASK1[14].
+_US_TRADE_DATE_IDX, _US_TRADE_TIME_IDX = 4, 5
+_US_TRADE_PRICE_IDX, _US_TRADE_SIZE_IDX, _US_TRADE_VOL_IDX = 11, 19, 20
+_US_ASK_BID_IDX, _US_ASK_ASK_IDX = 11, 12
+_US_ASK_BIDQ_IDX, _US_ASK_ASKQ_IDX = 13, 14
+_US_ASK_DATE_IDX, _US_ASK_TIME_IDX = 3, 4
 
 # ── 체결통보 (T7·실계좌 실시간 체결 알림 — read-only) ──────────────────────────
 # 활성: REALTIME_FILLS_ENABLED=true + REALTIME_HTS_ID(체결통보 tr_key=HTS ID). 실거래 체결만 알림(포트폴리오 미수정).
@@ -152,7 +153,8 @@ def _assert_ws_url(url: str) -> None:
 
 def _ff(rec: list, idx: int) -> float:
     try:
-        return float(str(rec[idx]).replace(",", "").strip() or "0")
+        value = float(str(rec[idx]).replace(",", "").strip() or "0")
+        return value if isfinite(value) else 0.0
     except (IndexError, ValueError, TypeError):
         return 0.0
 
@@ -320,7 +322,7 @@ def _us_ws_key(symbol: str) -> str:
 
 
 def _extract_us_trade(f: list) -> dict:
-    return {"symbol": _norm_us_symbol(f[0]), "kind": "trade",
+    return {"symbol": _norm_us_symbol(_field_text(f, 1) or f[0]), "kind": "trade",
             "price": _ff(f, _US_TRADE_PRICE_IDX) or None,
             "trade_size": _ff(f, _US_TRADE_SIZE_IDX),
             "volume": _ff(f, _US_TRADE_VOL_IDX),
@@ -331,7 +333,9 @@ def _extract_us_trade(f: list) -> dict:
 def _extract_us_ask(f: list) -> dict:
     bid, ask = _ff(f, _US_ASK_BID_IDX), _ff(f, _US_ASK_ASK_IDX)
     bq, aq = _ff(f, _US_ASK_BIDQ_IDX), _ff(f, _US_ASK_ASKQ_IDX)
-    return {"symbol": _norm_us_symbol(f[0]), "kind": "ask",
+    if not 0 < bid <= ask or bq < 0 or aq < 0:
+        return {}
+    return {"symbol": _norm_us_symbol(_field_text(f, 1) or f[0]), "kind": "ask",
             "asks": [(ask, aq)] if ask > 0 else [], "bids": [(bid, bq)] if bid > 0 else [],
             "best_ask": ask or None, "best_bid": bid or None,
             "exchange_date": _field_text(f, _US_ASK_DATE_IDX),
@@ -342,7 +346,7 @@ _EXTRACTORS = {
     TR_KR_TRADE: _extract_kr_trade, TR_KR_ASK: _extract_kr_ask,
     TR_US_TRADE: _extract_us_trade, TR_US_ASK: _extract_us_ask,
 }
-_WIDTHS = {TR_KR_TRADE: 46, TR_KR_ASK: 59, TR_US_TRADE: 25, TR_US_ASK: 16}   # multi-record 분할용(단일프레임은 무관)
+_WIDTHS = {TR_KR_TRADE: 46, TR_KR_ASK: 59, TR_US_TRADE: 26, TR_US_ASK: 71}
 
 
 def parse_realtime_frame(raw: str) -> list[dict]:
@@ -367,13 +371,24 @@ def parse_realtime_frame(raw: str) -> list[dict]:
         cnt = 1
     fields = payload.split("^")
     width = _WIDTHS.get(tr_id) or len(fields)
+    if tr_id in (TR_US_TRADE, TR_US_ASK):
+        # The US top-of-book subscription also emits the compact 17-field record.
+        widths = (width, 17) if tr_id == TR_US_ASK else (width,)
+        for size in widths:
+            if len(fields) == cnt * size or (len(fields) == cnt * size + 1 and fields[-1] == ""):
+                width = size
+                break
+        else:
+            return []
     out = []
     for i in range(cnt):
         rec = fields if cnt == 1 else fields[i * width:(i + 1) * width]
         if len(rec) < 2:
             continue
         try:
-            out.append(ext(rec))
+            normalized = ext(rec)
+            if normalized:
+                out.append(normalized)
         except Exception:
             continue
     return out
@@ -586,13 +601,14 @@ def _apply(latest: dict, rec: dict, *, delayed: bool) -> None:
     sym = rec.get("symbol")
     if not sym:
         return
-    e = latest.setdefault(sym, {"src": "kis_ws"})
+    if rec["kind"] == "trade" and not (rec.get("price") or 0) > 0:
+        return
+    e = latest.setdefault(sym, {"src": "kis_ws", "schema": realtime_quotes.WS_SCHEMA})
     e["ts"] = time.time()
     e["delayed"] = delayed
     _capture_orderflow(rec, e["ts"], delayed=delayed)
     if rec["kind"] == "trade":
-        if rec.get("price"):
-            e["price"] = rec["price"]
+        e.update(price=rec["price"], trade_ts=e["ts"])
         if rec.get("volume") is not None:
             e["volume"] = rec["volume"]
         if _BAR_AGG is not None and rec.get("price"):
@@ -603,9 +619,7 @@ def _apply(latest: dict, rec: dict, *, delayed: bool) -> None:
                 pass   # bar 집계 실패가 시세 반영을 깨지 않게
     else:
         e.update(best_ask=rec.get("best_ask"), best_bid=rec.get("best_bid"),
-                 asks=rec.get("asks"), bids=rec.get("bids"))
-        if rec.get("best_ask") and not e.get("price"):
-            e["price"] = rec["best_ask"]
+                 asks=rec.get("asks"), bids=rec.get("bids"), book_ts=e["ts"])
 
 
 def should_flush_quotes(

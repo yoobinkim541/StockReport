@@ -364,9 +364,9 @@ def _history_cached(symbol: str, period: str = "1y"):
     return hist if hist is not None else pd.DataFrame()
 
 
-def fetch_kospi_stats(since_date: str | None = None, symbol: str = "^KS11") -> dict:
-    """KOSPI(기본 ^KS11) 누적수익률(%)·MDD(양수 크기) — since_date~오늘 구간.
-
+def fetch_kospi_stats(since_date: str | None = None, symbol: str = "^KS11",
+                      *, until_date: str | None = None) -> dict:
+    """지정 시장일 구간의 누적수익률(%)·MDD(양수 크기).
     모의 포트폴리오의 '지수 대비 아웃퍼폼 + MDD≤지수' 목표 가시화용.
     실패/데이터부족 시 {"return_pct": None, "mdd": None}.
     """
@@ -382,6 +382,9 @@ def fetch_kospi_stats(since_date: str | None = None, symbol: str = "^KS11") -> d
             close = close[[d.date() >= cutoff for d in close.index]]
         except Exception:
             pass
+    if until_date:
+        cutoff = pd.Timestamp(until_date).date()
+        close = close[[d.date() <= cutoff for d in close.index]]
     if len(close) < 2:
         return {"return_pct": None, "mdd": None}
     ret = (float(close.iloc[-1]) / float(close.iloc[0]) - 1.0) * 100.0

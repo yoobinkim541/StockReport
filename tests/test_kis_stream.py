@@ -84,9 +84,8 @@ def test_parse_multi_record_trade():
 
 
 def test_parse_us_trade_hdfscnt0():
-    """美 체결 HDFSCNT0 — SYMB[0]·LAST[10]·TVOL[19] (open-trading-api 공식 컬럼)."""
-    payload = "^".join(_fields(25, {0: "AAPL", 3: "20260809", 4: "153015",
-                                    10: "283.78", 18: "23", 19: "1000000"}))
+    payload = "^".join(_fields(26, {0: "DNASAAPL", 1: "AAPL", 3: "2", 4: "20260809", 5: "153015",
+                                    10: "280.10", 11: "283.78", 19: "23", 20: "1000000"}))
     recs = ks.parse_realtime_frame(f"0|HDFSCNT0|001|{payload}")
     assert recs == [{"symbol": "AAPL", "kind": "trade", "price": 283.78,
                      "trade_size": 23.0, "volume": 1000000.0,
@@ -94,14 +93,16 @@ def test_parse_us_trade_hdfscnt0():
 
 
 def test_parse_us_ask_hdfsasp0():
-    """美 호가 HDFSASP0 — PBID1[10]·PASK1[11]·VBID1[12]·VASK1[13] (1호가)."""
-    payload = "^".join(_fields(16, {0: "AAPL", 2: "20260809", 3: "153015",
-                                    10: "283.50", 11: "283.80", 12: "100", 13: "200"}))
-    recs = ks.parse_realtime_frame(f"0|HDFSASP0|001|{payload}")
+    fields = _fields(17, {0: "DAMSCONL", 1: "CONL", 3: "20260809", 4: "153015",
+                         10: "2399", 11: "5.50", 12: "5.55", 13: "100", 14: "200"})
+    payload = "^".join(fields * 2)
+    recs = ks.parse_realtime_frame(f"0|HDFSASP0|002|{payload}")
+    assert [r["symbol"] for r in recs] == ["CONL", "CONL"]
     r = recs[0]
-    assert r["best_bid"] == 283.50 and r["best_ask"] == 283.80
-    assert r["bids"] == [(283.50, 100.0)] and r["asks"] == [(283.80, 200.0)]
+    assert r["best_bid"] == 5.50 and r["best_ask"] == 5.55
+    assert r["bids"] == [(5.50, 100.0)] and r["asks"] == [(5.55, 200.0)]
     assert r["exchange_date"] == "20260809" and r["exchange_time"] == "153015"
+    assert ks.parse_realtime_frame("0|HDFSASP0|001|" + "^".join(fields[:-1])) == []
 
 
 def test_us_ws_key_format():

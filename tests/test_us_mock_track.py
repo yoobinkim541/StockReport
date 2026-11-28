@@ -425,7 +425,7 @@ def _fake_history(monkeypatch):
     return rows
 
 
-def test_a_exec_fix2_broker_rejected_balance_holds_orders_and_records_failure(monkeypatch):
+def test_a_exec_fix2_broker_rejected_balance_holds_orders_and_records_failure(monkeypatch, paper_session):
     """KIS 가 '모의투자 신청내역' 으로 거부(rt_cd≠0)하면 시드 $100,000 으로 NAV 를 메워
     snapshot·주문을 내지 않고, 실패 이벤트만 남긴 뒤 주문 보류한다."""
     rows = _fake_history(monkeypatch)
@@ -448,11 +448,11 @@ def test_a_exec_fix2_broker_rejected_balance_holds_orders_and_records_failure(mo
     assert hist[0]["nav"] is None
 
 
-def test_a_exec_fix2_unknown_nav_with_holdings_holds_orders(monkeypatch):
+def test_a_exec_fix2_unknown_nav_with_holdings_holds_orders(monkeypatch, paper_session):
     """00시대 환율 미고시로 NAV 미확인(보유는 있음) → 보유평가액/시드로 예산을 잡아 주문하지 않고,
     반쪽 NAV 를 시계열에 넣지 않는다."""
     rows = _fake_history(monkeypatch)
-    rows["us_mock_history"] = [{"date": "2026-08-24 06:40", "kind": "snapshot", "nav": 255_000.0,
+    rows["us_mock_history"] = [{"date": "2026-08-22 06:40", "kind": "snapshot", "nav": 255_000.0,
                                 "cash": 120_000.0, "positions": 5}]
     monkeypatch.setattr(T.kis_mock, "is_enabled", lambda: True)
     calls = []
@@ -524,7 +524,7 @@ class _FakeLedger:
         return lambda *a, **k: None
 
 
-def test_sweet_spot_etf_path_places_cash_capped_orders_with_real_basis(monkeypatch):
+def test_sweet_spot_etf_path_places_cash_capped_orders_with_real_basis(monkeypatch, paper_session):
     """스위트스팟 ETF 경로가 budget 미정의로 주문 전에 죽던 버그 회귀 + 현금 상한 + 지정가 여유 +
     실제 근거 기록. 바구니 밖 보유(QQQ)는 팔고, 매도 대금은 매수 현금에 세지 않는다."""
     import pandas as pd
@@ -543,7 +543,7 @@ def test_sweet_spot_etf_path_places_cash_capped_orders_with_real_basis(monkeypat
     placed = []
     monkeypatch.setattr(T.kis_mock, "place_order",
                         lambda sym, qty, side, price=None: placed.append((sym, side, qty, price)) or {"ok": True})
-    monkeypatch.setattr(T.trade_events, "record_trade", lambda **k: None)
+    monkeypatch.setattr(T.mock_fills, "record_submission", lambda *a, **k: None)
     monkeypatch.setattr(T.time, "sleep", lambda s: None)
     notes = {}
     monkeypatch.setattr(T, "_notify", lambda nav, results, llm_note=None, basis=None: notes.update(basis=basis))

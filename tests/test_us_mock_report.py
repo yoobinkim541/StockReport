@@ -65,7 +65,7 @@ def test_build_report_includes_llm_rationale_when_available(monkeypatch):
         {"n": 0, "hit_rate": None, "avg_delta": None, "by_action": {}}, 0))
     from providers import market_data
     monkeypatch.setattr(market_data, "fetch_kospi_stats",
-                        lambda since_date=None, symbol=None: {"return_pct": 7.0, "mdd": 0.12})
+                        lambda since_date=None, symbol=None, **k: {"return_pct": 7.0, "mdd": 0.12})
 
     seen = {}
 
@@ -118,7 +118,7 @@ def test_build_report_interprets_recent_factor_decisions(monkeypatch):
     monkeypatch.setattr(R.llm_rationale, "run", lambda payload: (None, "disabled"))
     from providers import market_data
     monkeypatch.setattr(market_data, "fetch_kospi_stats",
-                        lambda since_date=None, symbol=None: {"return_pct": -3.0, "mdd": 0.04})
+                        lambda since_date=None, symbol=None, **k: {"return_pct": -3.0, "mdd": 0.04})
 
     txt = R.build_report(detail=True)
     assert "Adobe (ADBE)" in txt
@@ -144,7 +144,7 @@ def test_a_fix_exec_report_marks_quantitative_fallback_when_llm_rationale_reject
         {"n": 0, "hit_rate": None, "avg_delta": None, "by_action": {}}, 0))
     from providers import market_data
     monkeypatch.setattr(market_data, "fetch_kospi_stats",
-                        lambda since_date=None, symbol=None: {"return_pct": -3.0, "mdd": 0.04})
+                        lambda since_date=None, symbol=None, **k: {"return_pct": -3.0, "mdd": 0.04})
 
     real_run = R.llm_rationale.run
     fake_stdout = ('{"summary":"ZZZZ 상승 9999% 확정","position_notes":["ZZZZ 비중 확대"],'
@@ -242,7 +242,7 @@ def test_build_report_defaults_to_compact(monkeypatch):
     monkeypatch.setattr(R.llm_rationale, "run", lambda payload: pytest.fail("compact report should not call LLM rationale"))
     from providers import market_data
     monkeypatch.setattr(market_data, "fetch_kospi_stats",
-                        lambda since_date=None, symbol=None: {"return_pct": -3.0, "mdd": 0.04})
+                        lambda since_date=None, symbol=None, **k: {"return_pct": -3.0, "mdd": 0.04})
 
     txt = R.build_report()
     assert "US 모의" in txt
@@ -281,7 +281,7 @@ def test_a_exec_fix2_report_does_not_fill_seed_nav_when_broker_rejects(monkeypat
     assert "누적" not in txt and "-61" not in txt
 
 
-def test_a_exec_fix2_eod_records_failure_event_instead_of_none_snapshot(monkeypatch):
+def test_a_exec_fix2_eod_records_failure_event_instead_of_none_snapshot(monkeypatch, paper_session):
     import store
 
     rows: dict[str, list] = {}
@@ -298,7 +298,7 @@ def test_a_exec_fix2_eod_records_failure_event_instead_of_none_snapshot(monkeypa
 
     monkeypatch.setitem(sys.modules, "notify", _FakeNotify)
 
-    assert R.main() == 0
+    assert R.main() == 1
 
     hist = rows["us_mock_history"]
     assert [(r["kind"], r.get("at")) for r in hist] == [("snapshot_failed", "eod")]

@@ -42,7 +42,8 @@ import pandas as pd
 import kis_mock
 from lib import mock_generations
 from lib import mock_llm_execution as llm_exec
-from lib import trade_events
+from lib import market_sessions, mock_fills
+from lib.cron_common import send_cron_telegram
 from ml.mock_momentum_overlay import (build_momentum_features,
                                        inactive_momentum_overlay,
                                        score_momentum_overlay)
@@ -177,10 +178,13 @@ def _transient_balance_problem(problem: str | None) -> bool:
         return False
     if problem in ("nav_missing", "balance_failed"):
         return True
-    return problem.startswith("broker_rejected") and any(s in problem for s in _TRANSIENT_BROKER_SIGNS)
+    return problem.startswith(("broker_rejected", "cash_unavailable")) and any(
+        s in problem for s in _TRANSIENT_BROKER_SIGNS
+    )
 
 
-def _fetch_balance(retries: int | None = None, wait_s: float | None = None) -> tuple[dict, str | None]:
+def _fetch_balance(retries: int | None = None, wait_s: float | None = None,
+                   *, deadline: datetime | None = None) -> tuple[dict, str | None]:
     """kis_mock.get_balance + 일시 장애 재시도. 반환 (잔고, balance_problem 사유 또는 None)."""
     retries = BALANCE_RETRIES if retries is None else max(0, int(retries))
     wait_s = BALANCE_RETRY_S if wait_s is None else float(wait_s)
@@ -188,6 +192,8 @@ def _fetch_balance(retries: int | None = None, wait_s: float | None = None) -> t
         bal = kis_mock.get_balance()
         problem = mock_generations.balance_problem(bal)
         if not _transient_balance_problem(problem) or attempt >= retries:
+            return bal, problem
+        if deadline and market_sessions.local_time("US") + timedelta(seconds=wait_s) >= deadline:
             return bal, problem
         logger.warning("KIS 모의 잔고 일시 이상(%s) — %.0f초 뒤 재조회 (%d/%d)",
                        problem, wait_s, attempt + 1, retries)
@@ -306,11 +312,11 @@ def _limit_price(sym: str, side: str, fallback: float | None = None) -> float:
     """주문 지정가. 실시간 우호가(ask/bid)면 그대로, 아니면 KIS 현재가(없으면 신호가)에
     LIMIT_BUFFER 를 얹는다(매수 위·매도 아래, 센트 단위로 체결 쪽 올림/내림). 가격 없으면 0."""
     best = _rt_best(sym, side)
-    if best:
-        return float(best)
     last = kis_mock.get_price(sym) or fallback or 0
-    if not last:
+    if not math.isfinite(last) or last <= 0:
         return 0.0
+    if best and math.isfinite(best) and abs(best / last - 1) <= 0.15:
+        return float(best)
     if side == "buy":
         return math.ceil(float(last) * (1.0 + LIMIT_BUFFER) * 100) / 100
     return max(0.01, math.floor(float(last) * (1.0 - LIMIT_BUFFER) * 100) / 100)
@@ -714,13 +720,21 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("KOREA_MOCK_ENABLED 아님 — US 모의 페이퍼트레이딩 생략")
         return 0
 
+    session = None
     if not dry:
-        bal, balance_issue = _fetch_balance()
+        session = market_sessions.scheduled_session("US")
+        if session is None:
+            logger.info("US 정규장 주문 세션 아님 — 주문·기록 생략")
+            return 0
+        mock_fills.reconcile("US")
+        bal, balance_issue = _fetch_balance(deadline=session[1])
         # 잔고를 모르면(조회 실패·브로커 거부·NAV 미확인) 빈 보유로 오인하거나 시드/보유평가액
         # 예산으로 매수하면 안 된다 — snapshot 대신 실패 이벤트만 남기고 주문 보류.
         if balance_issue:
             logger.error("KIS 모의 잔고 조회 실패(%s) — 주문 보류", balance_issue)
-            _record_snapshot(bal, balance_issue)
+            _record_snapshot(bal, balance_issue, at="rebalance")
+            if not send_cron_telegram(f"⚠️ US 모의 주문 보류 · KIS 잔고 조회 실패\n{balance_issue}"):
+                logger.warning("KIS 잔고 실패 알림 발송 실패")
             return 1
         positions, cash, nav = bal["positions"], bal["cash_usd"], float(bal["nav"])
         logger.info("잔고: cash=$%s nav=$%s pos_value=$%s", f"{cash or 0:,.0f}", f"{nav:,.0f}",
@@ -837,7 +851,7 @@ def main(argv: list[str] | None = None) -> int:
                 row["selection_basis"] = f"{sweet_basis} · {o['symbol']} 바구니 밖 → 전량 매도"
                 row["rationale"] = {**(row.get("rationale") or {}), "one_line_reason": row["selection_basis"]}
                 sig_by[o["symbol"]] = row
-    today = datetime.now(KST).strftime("%Y-%m-%d")
+    today = session[0].date().isoformat()
 
     # ★랭킹 섀도 — KR 미러(kiwoom_mock_track). 주문된 상위 N 만 원장에 남기면 점수 분산이
     # 잘려 IC 가 구조적으로 감쇠(구간 제한)하므로, 점수화된 전 후보를 별도 표면에 적재해
@@ -872,48 +886,39 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as e:
             logger.warning("LLM 주문검토 기록 실패: %s", e)
 
-    from ml.adaptive import costs
     results = []
-    day_cost = day_notional = 0.0
     for o in plan:
+        if market_sessions.order_session("US") is None:
+            logger.warning("US 정규장 종료 — 남은 주문 보류")
+            break
+        if mock_fills.is_pending("US", o["symbol"]):
+            logger.warning("이전 주문 미대사 — %s 신규 주문 보류", o["symbol"])
+            continue
         cur = int(positions.get(o["symbol"], {}).get("shares", 0) or 0)
         kind = "레버슬리브" if o.get("sleeve") else _classify_kind(o["side"], o["qty"], cur)
         s = sig_by.get(o["symbol"], {}) if not o.get("sleeve") else {
             "price": None, "rationale": {"one_line_reason": o.get("reason", "")}}
         px = _limit_price(o["symbol"], o["side"], s.get("price"))
+        if not px:
+            logger.warning("US %s 가격 미확인 — 주문 보류", o["symbol"])
+            continue
+        if market_sessions.order_session("US") is None:
+            break
+        order_id = mock_fills.begin_submission("US", order=o, date=today, price=px)
         r = kis_mock.place_order(o["symbol"], o["qty"], o["side"], price=px)
         results.append({**o, "kind": kind, **r})
-        if r.get("ok"):                          # 체결분 거래비용 적립 (수수료+스프레드 — 정직 계기)
-            notion = abs(o["qty"]) * float(px or 0)
-            day_notional += notion
-            day_cost += costs.order_cost(notion, o["side"], "US")
-            trade_events.record_trade(
-                ticker=o["symbol"],
-                side=o["side"],
-                qty=o["qty"],
-                price=px,
-                avg_price=positions.get(o["symbol"], {}).get("avg_price"),
-                account="us_mock",
-                source="kis_mock",
-                market="US",
-                currency="USD",
-                broker_order_id=r.get("ord_no"),
-                confirmed=True,
-                note=o.get("reason", ""),
-            )
+        mock_fills.record_submission("US", order_id, r)
         _log_decision(ledger, s, o["symbol"], kind, o["side"], o["qty"], r.get("ok"), today,
                       strategy_regime=strategy_regime)
         logger.info("%s(%s) %s %s주 → %s %s", o["side"], kind, o["symbol"], o["qty"],
                     "OK" if r.get("ok") else "FAIL", r.get("msg", ""))
+        if r.get("unknown") or (not r.get("ok") and _order_blocker(r.get("msg"))):
+            break
         time.sleep(0.4)   # KIS 레이트리밋
-    if day_notional > 0:                          # 당일 거래비용 1건 (리포트 누적·회전율용)
-        import store
-        store.append("us_mock_history", {"date": datetime.now(KST).strftime("%Y-%m-%d %H:%M"),
-                                         "kind": "cost", "cost": round(day_cost, 2),
-                                         "notional": round(day_notional, 2)})
-    _record_snapshot(bal, None)
+    mock_fills.reconcile("US")
+    _record_snapshot(bal, None, at="rebalance")
     _notify(nav, results, llm_note=llm_exec.fallback_note(llm_record), basis=sweet_basis or None)
-    logger.info("=== 완료: 집행 %d건 ===", sum(1 for r in results if r.get("ok")))
+    logger.info("=== 완료: 주문 접수 %d건 ===", sum(1 for r in results if r.get("ok")))
     return 0
 
 
@@ -1011,11 +1016,13 @@ def _notify(nav, results, llm_note: str | None = None, basis: str | None = None)
         lines += ["  ⚠️ 장 운영시간 아님 — 주문 보류 (다음 개장 시 자동 재시도)"]
     else:
         for r in results:
-            mark = "✅" if r.get("ok") else "❌"
+            mark = "✅" if r.get("ok") else "⚠️" if r.get("unknown") else "❌"
             lines.append(f"  {mark} {_ICON.get(r.get('kind'), '')}{r.get('kind')} {r['symbol']} {r['qty']}주")
             if not r.get("ok") and r.get("msg"):
                 lines.append(f"     ↳ {r['msg']}")
-        lines.append(f"  집행 {sum(1 for r in results if r.get('ok'))} · 실패 {sum(1 for r in results if not r.get('ok'))}")
+        placed = sum(bool(r.get("ok")) for r in results)
+        unknown = sum(bool(r.get("unknown")) for r in results)
+        lines.append(f"  접수 {placed} · 응답 미확인 {unknown} · 실패 {len(results) - placed - unknown} (체결 별도 대사)")
     if llm_note:
         lines.append(f"  {llm_note}")
     lines.append("  ⚠️ 모의투자 — 실거래 아님")

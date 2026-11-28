@@ -25,10 +25,11 @@ from typing import Iterable
 
 import pandas as pd
 
+from lib.market_sessions import market_calendar
+
 from ml.entry_intraday_evaluation import (
     archive_minutes,
     evaluate_intraday,
-    market_calendar,
     recent_minutes,
     regular_session,
 )

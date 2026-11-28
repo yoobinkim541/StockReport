@@ -200,6 +200,11 @@ def run_market(market: str) -> str:
     date = datetime.now(KST).strftime("%Y-%m-%d")
 
     base_rec = {"date": date, "gate": gate, **snap}
+    from lib.intraday_integrity import quarantine
+
+    revision = quarantine(ledger).get("revision")
+    if revision:
+        base_rec["data_revision"] = revision
     if len(rows) < MIN_SAMPLES:
         evolution.record_learning(f"{market}_intraday", {
             **base_rec, "adopted": False, "reason": f"콜드스타트 (표본 {len(rows)}/{MIN_SAMPLES})"})
@@ -249,16 +254,18 @@ def main() -> int:
         logger.info("INTRADAY_MOCK_ENABLED 아님 — 학습 생략")
         return 0
     lines = []
+    failed = False
     for market in ("kr", "us"):
         try:
             lines.append(run_market(market))
         except Exception as e:
+            failed = True
             logger.exception("[%s] 학습 예외: %s", market, e)
             lines.append(f"⚠️ {market.upper()} 학습 예외: {e}")
     from lib.cron_common import send_cron_telegram
     send_cron_telegram("🕐 단기 정책 학습\n" + "\n".join(lines)
                        + "\n⚠️ 모의/shadow — 실거래 미반영·게이트 GO 여도 집행 전환은 수동")
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":

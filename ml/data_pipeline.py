@@ -710,6 +710,10 @@ def _load_cache(key: str, ttl_hours: float) -> pd.DataFrame | None:
 def _save_cache(key: str, df: pd.DataFrame) -> None:
     try:
         import pickle
+        if key.startswith("price_"):
+            # Pandas 3's default StringDtype index is not readable by the pandas 2 learner.
+            df = df.copy(deep=False)
+            df.columns = pd.Index(df.columns, dtype=object)
         _cache_path(key).write_bytes(pickle.dumps(df))
     except Exception as e:
         logger.warning("캐시 저장 실패: %s", e)

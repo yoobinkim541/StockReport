@@ -11,14 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def _fixture_now(tz: str = "America/New_York"):
-    """봉 픽스처 기준 시각 — **자정 넘김 방지**로 장중 시각에 고정.
-
-    예전엔 `datetime.now()` 를 그대로 썼는데, ET 자정 직후(00:00~00:34)에 실행되면
-    35분 봉이 전날 23:5x 로 넘어가 `_OPEN_MIN`(=1432분) > `_CLOSE_MIN`(=206분) 이 되어
-    진입 창 비교가 뒤집히고 테스트가 실패했다(하루 34분 구간에서만 실패하는 플래키).
-    실측 2026-08-23 00:26 ET 에서 재현. 날짜는 오늘로 두되 시각만 장중으로 고정한다.
-    """
-    return datetime.now(ZoneInfo(tz)).replace(hour=10, minute=30, second=0, microsecond=0)
+    return datetime(2026, 7, 27, 10, 30, tzinfo=ZoneInfo(tz))
 
 
 def _bars(symbol: str, *, price: float = 100.0, tz: str = "America/New_York"):
@@ -235,15 +228,7 @@ def test_intraday_us_signal_executes_leveraged_etf_with_loss_budget(monkeypatch,
     events = []
 
     monkeypatch.setattr(eng, "_LEDGER_BASE", str(tmp_path / "ledger"))
-    monkeypatch.setattr(eng, "_market_open", lambda mk: mk == "US")
-    # run_market 의 now_min 도 픽스처와 같은 시각으로 고정 — 벽시계 의존 제거(플래키 방지)
     monkeypatch.setattr(eng, "_now_local", lambda mk: _fixture_now())
-    # ⚠️ bars_stale 체크(같은 파일, "전 심볼 bar 정체" 판정)는 _now_local 이 아니라
-    # `time.time()` 을 **직접** 호출해 봉 최신성을 잰다 — _now_local 만 고정하면
-    # 테스트를 미장 마감 후(예: ET 저녁)에 돌릴 때 실제 지금과 픽스처 봉 시각의 차이가
-    # stale_flat_min 을 넘어 "bars_stale" 로 스킵되며 실패한다(감사 2026-08-26 재발견 —
-    # 자정 넘김과는 다른 벽시계 의존 지점). time.time 도 같은 고정 시각으로 통일한다.
-    monkeypatch.setattr(eng.time, "time", lambda: _fixture_now().timestamp())
     monkeypatch.setattr(eng, "_news_events", lambda now_epoch: [])
     monkeypatch.setattr(eng, "_record_event", lambda *a, **k: events.append({"sym": a[0], "side": a[2], **k}))
     monkeypatch.setattr(iu, "refresh", lambda mk, keep=None, **k: ["QQQ"])
@@ -270,8 +255,6 @@ def test_intraday_us_signal_executes_leveraged_etf_with_loss_budget(monkeypatch,
         }
 
     monkeypatch.setattr(eng, "_symbol_axes", fake_axes)
-    monkeypatch.setitem(eng._OPEN_MIN, "US", qqq.index[0].hour * 60 + qqq.index[0].minute)
-    monkeypatch.setitem(eng._CLOSE_MIN, "US", qqq.index[-1].hour * 60 + qqq.index[-1].minute + 180)
 
     cfg = {**eng.load_cfg(), "markets": ["US"], "shadow": True,
            "leverage_enabled": True, "leverage_map": {"QQQ": "TQQQ"},

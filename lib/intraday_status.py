@@ -50,17 +50,17 @@ def intraday_summary(market: str) -> dict | None:
     halt, open_positions:[{ticker,qty,shadow,unreal_r}], shadow, currency}"""
     mk = market.upper()
     st = _state()
-    counters = (st.get("counters") or {}).get(mk) or {}
     positions = [p for k, p in (st.get("positions") or {}).items()
                  if k.startswith(f"{mk}:")]
     today = datetime.now(_TZ.get(mk, timezone.utc)).strftime("%Y-%m-%d")
-    outs = []
-    try:
-        from ml.adaptive import Ledger
-        outs = [o for o in Ledger(f"{mk.lower()}_intraday").read_outcomes()
-                if o.get("date") == today]
-    except Exception:
-        pass
+    from pathlib import Path
+    from lib.intraday_integrity import effective_outcomes, quarantined, sync_counters
+    from ml.adaptive import Ledger
+
+    ledger = Ledger(f"{mk.lower()}_intraday", base_dir=Path(_DATA_DIR))
+    sync_counters(ledger, st, mk)
+    counters = (st.get("counters") or {}).get(mk) or {}
+    outs = [o for o in effective_outcomes(ledger) if o.get("date") == today]
     diagnostics = _latest_diagnostics(mk)
     if not counters and not positions and not outs and not diagnostics:
         return None
@@ -75,6 +75,7 @@ def intraday_summary(market: str) -> dict | None:
                             "shadow": p.get("shadow", True)} for p in positions],
         "shadow": os.getenv("INTRADAY_SHADOW_ONLY", "true").lower() == "true",
         "currency": "₩" if mk == "KR" else "$",
+        "quarantined": len(quarantined(ledger)),
         "diagnostics": diagnostics,
     }
 
@@ -98,6 +99,8 @@ def intraday_section(market: str, html: bool = False) -> list[str]:
     else:
         lines.append("오늘 트레이드 없음 (신호 없는 날 = 정상)")
     lines.append(f"누적 {_sm(s['cum'])}" + ("  🛑 일손실 정지" if s["halt"] else ""))
+    if s["quarantined"]:
+        lines.append(f"오염 거래 {s['quarantined']}건 제외 · 원본 보존")
     if s["open_positions"]:
         ops = " · ".join(f"{p['ticker']} {p['qty']}주" for p in s["open_positions"][:4])
         lines.append(f"오픈 {len(s['open_positions'])}건: {ops}")

@@ -126,7 +126,8 @@ def _account_section(surface: str):
             st.info("모의 계좌 기록이 아직 없습니다. 모의투자가 켜져 있으면 첫 장 마감 뒤부터 표시됩니다.")
         return
     if not d.get("balance_ok"):
-        st.caption(f"⚠️ 잔고 API 조회 불가{f'({problem})' if problem else ''} — 마지막 유효 EOD 스냅샷 기준 표시")
+        detail = f" · 거래일 {d['nav_market_date']}" if d.get("nav_market_date") else ""
+        st.caption(f"⚠️ 잔고 조회 불가{f' ({problem})' if problem else ''} — 마지막 유효 기록{detail}")
 
     # ── 계좌 KPI ──────────────────────────────────────────────────────────────
     excess = None
@@ -203,8 +204,8 @@ def _account_section(surface: str):
         st.caption("보유 내역을 불러오지 못했습니다.")
     c = d.get("cost")
     if c:
-        st.caption(f"💸 누적 거래비용 {_money(c['total'], cur)} · "
-                   f"회전율 {c['turnover']:.0f}% · 드래그 −{c['drag']:.2f}%p")
+        st.caption(f"확인된 체결 기준 추정 비용 {_money(c['total'], cur)} · "
+                   f"회전율 {c['turnover']:.0f}% · 초기 NAV 대비 비용 {c['drag']:.2f}%")
 
     orders = d.get("order_history") or []
     if orders:
@@ -213,8 +214,13 @@ def _account_section(surface: str):
             "시각": r.get("date"),
             "종목": _order_label(r.get("code") or r.get("symbol") or r.get("ticker")),
             "방향": "매수" if r.get("side") == "buy" else ("매도" if r.get("side") == "sell" else r.get("side")),
-            "수량": r.get("qty"),
-            "상태": "✅ 성공" if r.get("ok") is True else ("❌ 실패" if r.get("ok") is False else "—"),
+            "주문 수량": r.get("qty"),
+            "상태": {"filled": "전량 체결", "partial": "부분 체결", "cancelled": "취소",
+                    "rejected": "거절", "submitted": "접수 · 대사 대기",
+                    "unknown": "체결 미확인"}.get(r.get("status"))
+                     or ("체결 미확인" if r.get("ok") else "접수 실패"),
+            "체결 수량": r.get("filled_qty"),
+            "체결가": _money(r.get("fill_price"), cur) if r.get("fill_price") else "—",
             "사유": _reason_text(r.get("reason")),
             "메시지": _reason_text(r.get("msg")) if r.get("msg") else "—",
         } for r in orders[:30]]), hide_index=True, width="stretch",
@@ -243,7 +249,7 @@ def _account_section(surface: str):
     k[0].metric("편입 적중률", data.f_pct(sc.get("buy_hit")), help=f"판정 n={sc.get('n_buy', 0)}")
     k[1].metric("퇴출 적중률", data.f_pct(sc.get("sell_hit")), help=f"판정 n={sc.get('n_sell', 0)}")
     k[2].metric("순비용 IC", data.f_ratio(snap.get("realized_ic"), 3),
-                help="정책점수↔실현 순초과수익 상관 (비용 차감)")
+                help="정책점수와 신호 사후 순초과수익(비용 차감)의 상관")
     k[3].metric("누적 엣지", data.f_frac_pct_s(snap.get("cum_net_excess")),
                 help="매수 결정 평균 순초과수익")
     st.caption("※ 무엣지면 적중률 ~50%·IC ≈0 으로 그대로 표시(정직) · 상세 학습곡선은 리서치 → 정책 학습")
@@ -284,6 +290,8 @@ def _intraday_section(surface: str):
         k[1].metric("오늘 실현", _money(s["net_today"], cur))
         k[2].metric("누적 (슬리브)", _money(s["cum"], cur))
         k[3].metric("상태", "🛑 일손실 정지" if s["halt"] else badge)
+        if s.get("quarantined"):
+            st.caption(f"오염된 가상 거래 {s['quarantined']}건 제외 · 원장 보존")
     day_default = dates[-1] if dates else None
     c1, c2, c3 = st.columns([2, 1, 1])
     date = c1.selectbox("날짜", list(reversed(dates)) or [day_default],
@@ -371,8 +379,7 @@ def _intraday_section(surface: str):
             "손익": _signed_money(r.get("net_pnl"), cur) if r.get("net_pnl") is not None else "—",
             "모드": "가상" if r.get("shadow") else "모의",
         } for r in rows]), hide_index=True, width="stretch")
-    st.caption("⚠️ 단기 슬리브 — 가상체결이 기본입니다. 트레이드 100건 이상·순R>0·검증 관문을 통과한 뒤에만 "
-               "모의 집행으로 올라갑니다. 실거래 아님")
+    st.caption("⚠️ 단기 슬리브의 거래는 가상체결입니다. 실거래 및 브로커 주문 없음.")
 
 
 @st.fragment
@@ -403,9 +410,9 @@ def _decisions_section(surface: str):
             "구분": f"{_SIDE_ICON.get(r.get('side'), '')} {r.get('side', '')}",
             "종목": r.get("name") or r.get("ticker"),
             "수량": r.get("qty"),
-            "체결": "✅" if r.get("ok") else ("❌" if r.get("ok") is False else "—"),
+            "주문 접수": "접수" if r.get("ok") else ("실패" if r.get("ok") is False else "—"),
             "적중": ("✅" if r["correct"] else "❌") if r.get("correct") is not None else "⏳",
-            "실현 순초과": data.f_frac_pct_s(r.get("fwd_excess"), 2),
+            "신호 사후 순초과": data.f_frac_pct_s(r.get("fwd_excess"), 2),
             "정책점수": data.f_ratio(r.get("policy_score"), 3),
             "선택점수": data.f_ratio(r.get("selection_score"), 3),
             "오버레이": "켜짐" if overlay_active else "꺼짐",
@@ -424,8 +431,8 @@ def _decisions_section(surface: str):
 
     st.dataframe(pd.DataFrame([_row(r) for r in view]), hide_index=True, width="stretch",
                  column_config={"판단 근거": st.column_config.TextColumn(width="large")})
-    st.caption("실현 순초과 = 평가 기간이 지난 뒤 지수 대비 초과수익(거래비용 차감) · ⏳ = 결과 성숙 대기 · "
-               "⚠️ 모의투자 — 실거래 아님")
+    st.caption("신호 사후 순초과 = 평가 기간의 지수 대비 추정 순수익률 · 계좌 체결 손익과 별도 · "
+               "⏳ = 결과 성숙 대기 · ⚠️ 모의투자 — 실거래 아님")
 
 
 if __name__ == "__main__":   # 재기동 직후 딥링크가 MPA v1 로 이 파일을 직접 실행할 때

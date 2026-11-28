@@ -335,7 +335,7 @@ def _recent_decisions(since: str | None):
     return [d for d in decs if d.get("date") == last and d.get("side") in ("편입", "퇴출")], last
 
 
-def build_report(html: bool = False, detail: bool | None = None) -> str:
+def build_report(html: bool = False, detail: bool | None = None, *, balance: dict | None = None) -> str:
     """US 모의 현황 + 스코어카드.
 
     기본은 매일 읽기 쉬운 compact 출력이다. detail=True 또는
@@ -343,7 +343,9 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
     """
     _B = fmt.b if html else (lambda x: x)
     detail = _detail_mode(detail)
-    bal = kis_mock.get_balance()
+    from lib.market_sessions import local_time
+
+    bal = kis_mock.get_balance() if balance is None else balance
     today = datetime.now(KST)
     if detail:
         hdr = (f"🧪 [모의] 미국 페이퍼트레이딩 현황 (KIS 해외)\n"
@@ -353,8 +355,9 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
     problem = mock_generations.balance_problem(bal)
     if problem:
         # 잔고를 모르면 시드/보유평가액으로 NAV 를 메워 손익을 지어내지 않는다.
-        return (hdr + "\n━━━━━━━━━━━━━━━\n  ⚠️ 잔고 조회 실패 — KOREA_MOCK_ENABLED·계좌#·모의 연결 확인"
-                f"\n  사유: {problem}")
+        guidance = ("KIS 매수가능금액 응답 미확인 · 확인 전 주문 보류"
+                    if problem.startswith("cash_unavailable") else "KOREA_MOCK_ENABLED·계좌#·모의 연결 확인")
+        return f"{hdr}\n━━━━━━━━━━━━━━━\n  ⚠️ 잔고 조회 실패 — {guidance}\n  사유: {problem}"
 
     positions, cash = bal["positions"], bal["cash_usd"]
     pos_value = bal["pos_value"] or 0.0
@@ -362,10 +365,9 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
 
     snaps = _snapshots()
     inception_nav = float(snaps[0]["nav"]) if snaps else SEED_USD
-    inception_date = str(snaps[0]["date"])[:10] if snaps else today.strftime("%Y-%m-%d")
-    today_d = today.strftime("%Y-%m-%d")
-    prev = [s for s in snaps if str(s["date"])[:10] < today_d]
-    prev_nav = float(prev[-1]["nav"]) if prev else inception_nav
+    today_d = local_time("US", today).date().isoformat()
+    inception_date = mock_generations.snapshot_day(snaps[0]) if snaps else today_d
+    prev_nav = mock_generations.previous_day_nav(snaps, today_d) or inception_nav
 
     from ml.adaptive import reward as _reward
     strat_mdd = _reward.max_drawdown([float(s["nav"]) for s in snaps] + [float(nav)]) * 100.0
@@ -393,7 +395,8 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
     if life_inception_date:
         try:
             from providers import market_data
-            bm_life = market_data.fetch_kospi_stats(life_inception_date, symbol="QQQ")
+            bm_life = market_data.fetch_kospi_stats(life_inception_date, symbol="QQQ",
+                                                  until_date=lifetime.get("end_date"))
         except Exception as e:
             logger.warning("QQQ 전체 통계 실패: %s", e)
             bm_life = {"return_pct": None, "mdd": None}
@@ -425,7 +428,7 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
 
     try:
         import store
-        crows = mock_generations.active_rows(store.all("us_mock_history"), "cost")
+        crows = mock_generations.verified_costs(store.all("us_mock_history"))
     except Exception:
         crows = []
     tot_cost = sum(float(r.get("cost", 0) or 0) for r in crows)
@@ -439,7 +442,7 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
 
     sc = compute_scorecard(_scorecard_rows())
     shadow, pending_shadow = _llm_shadow_summary()
-    recent, last = _recent_decisions(str(snaps[0]["date"])[:10] if snaps else None)
+    recent, last = _recent_decisions(inception_date if snaps else None)
     excess = (cum_ret - q_ret) if q_ret is not None else None
     life_excess = (life_cum_ret - q_life_ret) if (life_cum_ret is not None and q_life_ret is not None) else None
 
@@ -569,8 +572,8 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
     cost_detail: list[str] = []
     if tot_cost > 0 and inception_nav and turnover is not None:
         cost_detail.extend([
-            f"누적 {fmt.money(tot_cost)} · 회전율 {turnover:.0f}%",
-            f"비용차감 누적 {fmt.spct(cum_ret - drag)} (표시 {fmt.spct(cum_ret)} − 비용 {drag:.2f}%p)",
+            f"확인 체결 기준 추정 비용 {fmt.money(tot_cost)} · 회전율 {turnover:.0f}%",
+            f"초기 NAV 대비 비용 {drag:.2f}% (브로커 NAV 수익률에 재차 차감하지 않음)",
             f"해석: 비용 부담 {_cost_burden_label(drag, turnover)} · 회전율 상승 여부 확인",
         ])
     lines.extend(_detail_block("거래비용", cost_detail, html=html))
@@ -655,24 +658,24 @@ def main() -> int:
     if not kis_mock.is_enabled():
         logger.info("KOREA_MOCK_ENABLED 아님 — 현황 보고 생략")
         return 0
-    text = build_report()
-    try:
-        bal = kis_mock.get_balance()
-        res = mock_generations.record_snapshot(
-            "us_mock_history", nav=bal.get("nav"), cash=bal.get("cash_usd"),
-            positions=bal.get("positions") or {}, at="eod", seed=SEED_USD,
-            problem=mock_generations.balance_problem(bal))
-        if not res["recorded"]:
-            logger.warning("EOD 스냅샷 미기록 — 잔고 이상(%s)", res["reason"])
-    except Exception as e:
-        logger.warning("EOD 스냅샷 실패: %s", e)
+    from lib import mock_fills
+    from lib.market_sessions import scheduled_session
+    from crons.us_mock_track import _fetch_balance, _record_snapshot
+
+    if scheduled_session("US", eod=True) is None:
+        logger.info("US 정규장 종가 세션 아님 — 기록·보고 생략")
+        return 0
+    bal, problem = _fetch_balance(retries=2, wait_s=20)
+    res = _record_snapshot(bal, problem, at="eod")
+    mock_fills.reconcile("US")
+    text = build_report(balance=bal)
     try:
         import notify
         notify.send_telegram(text, token=os.getenv("STOCK_BOT_TOKEN"),
                              chat_id=os.getenv("STOCK_BOT_CHAT_ID"), timeout=15)
     except Exception as e:
         logger.warning("텔레그램 발송 실패: %s", e)
-    return 0
+    return 0 if res and res["recorded"] else 1
 
 
 if __name__ == "__main__":

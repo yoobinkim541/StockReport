@@ -98,6 +98,18 @@ def test_best_buy_ask_sell_bid(live):
     assert ob["best_ask"] == 71100 and ob["best_bid"] == 70900
 
 
+def test_websocket_trade_and_book_freshness_are_independent(live):
+    now = time.time()
+    live({"CONL": {"src": "kis_ws", "schema": rq.WS_SCHEMA, "ts": now, "trade_ts": now,
+                   "book_ts": now - 90, "price": 5.54, "best_bid": 2399, "best_ask": 2400},
+          "AAPL": {"src": "kis_ws", "schema": rq.WS_SCHEMA, "ts": now, "trade_ts": now - 90,
+                   "book_ts": now, "price": 200, "best_bid": 204, "best_ask": 205},
+          "QQQ": {"src": "kis_ws", "ts": now, "price": 1}})
+    assert rq.get_price("CONL") == 5.54 and rq.get_orderbook("CONL") is None
+    assert rq.get_price("AAPL") is None and rq.best("AAPL", "buy") == 205
+    assert rq.get_price("QQQ") is None
+
+
 def test_corrupt_cache_never_raises(monkeypatch, tmp_path):
     monkeypatch.setenv("REALTIME_ENABLED", "true")
     p = tmp_path / "bad.json"

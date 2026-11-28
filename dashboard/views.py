@@ -410,9 +410,6 @@ def paper_scorecard(rows: list[dict]) -> dict:
     return {"buy_hit": buy_hit, "n_buy": n_buy, "sell_hit": sell_hit, "n_sell": n_sell}
 
 
-def _paper_position_key(row: dict) -> str:
-    raw = str(row.get("code") or row.get("ticker") or row.get("symbol") or "").strip()
-    return raw.removesuffix(".KS").removesuffix(".KQ").upper()
 
 
 def _paper_position_ticker(code: str, currency: str) -> str:
@@ -435,76 +432,6 @@ def _paper_position_name(code: str, currency: str, name: str | None = None) -> s
         return ticker
 
 
-def _reconstruct_positions_from_history(hist: list[dict], decisions: list[dict], currency: str) -> list[dict]:
-    """잔고 API 실패 시 성공 주문 로그로 보유 내역을 복원한다.
-
-    과거 스냅샷은 보유 종목 수만 저장하므로, 수량은 order append-log에서 재구성하고
-    가격은 point-in-time 결정 원장의 최신/동일일 가격을 사용한다.
-    """
-    by_key: dict[str, list[dict]] = {}
-    for row in decisions or []:
-        key = _paper_position_key(row)
-        if key:
-            by_key.setdefault(key, []).append(row)
-
-    def price_for(code: str, date: str) -> float | None:
-        rows = by_key.get(code, [])
-        same_day = [r for r in rows if str(r.get("date") or "")[:10] == str(date or "")[:10]]
-        candidates = same_day or rows
-        for row in candidates:
-            try:
-                px = float(row.get("price") or 0)
-            except (TypeError, ValueError):
-                px = 0.0
-            if px > 0:
-                return px
-        return None
-
-    positions: dict[str, dict] = {}
-    for row in sorted(hist or [], key=lambda r: str(r.get("date") or "")):
-        if row.get("kind") != "order" or row.get("ok") is not True:
-            continue
-        code = _paper_position_key(row)
-        if not code:
-            continue
-        try:
-            qty = int(row.get("qty") or 0)
-        except (TypeError, ValueError):
-            qty = 0
-        if qty <= 0:
-            continue
-        pos = positions.setdefault(code, {"shares": 0, "cost": 0.0})
-        side = str(row.get("side") or "").lower()
-        px = price_for(code, str(row.get("date") or ""))
-        if side == "buy":
-            pos["shares"] += qty
-            if px:
-                pos["cost"] += px * qty
-        elif side == "sell":
-            if pos["shares"] <= 0:
-                continue
-            avg = pos["cost"] / pos["shares"] if pos["shares"] and pos["cost"] else 0.0
-            sell_qty = min(qty, int(pos["shares"]))
-            pos["shares"] -= sell_qty
-            pos["cost"] = max(0.0, pos["cost"] - avg * sell_qty)
-
-    out = []
-    for code, pos in positions.items():
-        shares = int(pos.get("shares") or 0)
-        if shares <= 0:
-            continue
-        latest = (by_key.get(code) or [{}])[0]
-        cur_price = price_for(code, str(latest.get("date") or "")) or (
-            pos["cost"] / shares if pos.get("cost") else 0.0
-        )
-        avg = pos["cost"] / shares if shares and pos.get("cost") else cur_price
-        name = _paper_position_name(code, currency, latest.get("name"))
-        value = cur_price * shares
-        ret = ((cur_price / avg - 1.0) * 100.0) if avg else None
-        out.append({"symbol": code, "name": name, "shares": shares, "avg": avg,
-                    "cur": cur_price, "value": value, "ret": ret})
-    out.sort(key=lambda r: -(r.get("value") or 0))
-    return out
 
 
 def paper_summary(surface: str = "kr_mock") -> dict:
@@ -527,27 +454,24 @@ def paper_summary(surface: str = "kr_mock") -> dict:
                  "lifetime_bench_mdd": None, "lifetime_nav_series": [],
                  "cost": None, "scorecard": {}, "decisions": [], "order_history": []}
 
+    from lib import mock_generations
     # 1) EOD NAV 스냅샷 시계열 (store — 오프라인에서도 가용)
     snaps: list[dict] = []
     try:
         import store
+        from lib.mock_fills import order_rows
+
         hist = store.all(hist_name)
-        out["order_history"] = [
-            r for r in sorted(
-                [row for row in hist if row.get("kind") == "order"],
-                key=lambda row: str(row.get("date") or ""),
-                reverse=True,
-            )
-        ][:50]
+        out["order_history"] = sorted(order_rows(surface[:2].upper(), hist),
+                                      key=lambda row: str(row.get("date") or ""), reverse=True)[:50]
     except Exception:
         hist = []
 
     try:
-        from lib import mock_generations
         snaps = mock_generations.active_snapshots(hist_name)
     except Exception:
-        snaps = [r for r in hist if r.get("kind") == "snapshot" and r.get("nav") is not None]
-    out["nav_series"] = [{"date": str(r.get("date", ""))[:10], "nav": float(r["nav"])} for r in snaps]
+        snaps = []
+    out["nav_series"] = [{"date": mock_generations.snapshot_day(r), "nav": float(r["nav"])} for r in snaps]
 
     # 2) 라이브 잔고 (모의 API — 비활성/장애/거부/NAV 미확인 시 마지막 유효 스냅샷 폴백)
     nav = None
@@ -578,22 +502,27 @@ def paper_summary(surface: str = "kr_mock") -> dict:
             out["balance_problem"] = out["balance_problem"] or "balance_failed"
     if nav is None and snaps:                    # 폴백: 마지막 EOD 스냅샷
         nav = float(snaps[-1]["nav"])
+        out["nav_market_date"] = mock_generations.snapshot_day(snaps[-1])
         out["cash"] = snaps[-1].get("cash")
     out["nav"] = nav
 
     # 3) 성과 — 누적·전일·전략 MDD (크론 리포트와 동일 산식)
     if nav is not None:
         inception_nav = float(snaps[0]["nav"]) if snaps else seed
-        out["inception_date"] = str(snaps[0]["date"])[:10] if snaps else None
+        out["inception_date"] = mock_generations.snapshot_day(snaps[0]) if snaps else None
         try:
             from ml.adaptive import reward as _reward
             out["strat_mdd"] = _reward.max_drawdown([float(s["nav"]) for s in snaps] + [float(nav)]) * 100.0
         except Exception:
             pass
         out["cum_ret"] = (nav / inception_nav - 1.0) * 100.0 if inception_nav else None
-        if len(snaps) >= 2:
-            prev_nav = float(snaps[-2]["nav"])
-            out["day_ret"] = (nav / prev_nav - 1.0) * 100.0 if prev_nav else None
+        if snaps:
+            from lib.market_sessions import local_time
+
+            day = local_time(surface[:2].upper()).date().isoformat() if out["balance_ok"] else mock_generations.snapshot_day(snaps[-1])
+            prev_nav = mock_generations.previous_day_nav(snaps, day)
+            if prev_nav:
+                out["day_ret"] = (nav / prev_nav - 1.0) * 100.0
 
     # 3a) 세대 롤업 — 현재 세대 + 전체 누적 곡선(리셋 구간 stitch) 분리 계산
     try:
@@ -601,20 +530,20 @@ def paper_summary(surface: str = "kr_mock") -> dict:
         roll = mock_generations.generation_rollup(hist_name)
         out["generation_count"] = roll.get("generation_count") or 1
         out["generation"] = out["generation_count"]
-        current_roll = roll.get("current") or {}
         lifetime_roll = roll.get("lifetime") or {}
         out["lifetime_inception_date"] = lifetime_roll.get("start_date")
         out["lifetime_cum_ret"] = lifetime_roll.get("cum_return_pct")
         out["lifetime_strat_mdd"] = lifetime_roll.get("mdd_pct")
         out["lifetime_nav_series"] = [
-            {"date": str(r.get("date", ""))[:10], "nav": float(r["nav"])}
+            {"date": mock_generations.snapshot_day(r), "nav": float(r["nav"])}
             for r in (lifetime_roll.get("nav_series") or [])
         ]
+        bm_end = lifetime_roll.get("end_date")
         if lifetime_roll.get("start_date"):
             try:
                 from providers import market_data
                 bm_life = market_data.fetch_kospi_stats(
-                    lifetime_roll["start_date"], symbol=bench_sym)
+                    lifetime_roll["start_date"], symbol=bench_sym, until_date=bm_end)
                 out["lifetime_bench_ret"] = bm_life.get("return_pct")
                 out["lifetime_bench_mdd"] = (
                     bm_life["mdd"] * 100.0 if bm_life.get("mdd") is not None else None
@@ -640,10 +569,12 @@ def paper_summary(surface: str = "kr_mock") -> dict:
         except Exception:
             pass
 
-    # 4) 벤치마크 (인셉션~오늘 — 네트워크·graceful)
+    # 4) 벤치마크 — 과거 NAV를 쓸 때 같은 시장일까지만 비교한다.
     try:
         from providers import market_data
-        bm = market_data.fetch_kospi_stats(out["inception_date"], symbol=bench_sym)
+        bm = market_data.fetch_kospi_stats(out["inception_date"], symbol=bench_sym,
+                                           until_date=mock_generations.snapshot_day(snaps[-1])
+                                           if snaps and not out["balance_ok"] else None)
         out["bench_ret"] = bm.get("return_pct")
         out["bench_mdd"] = bm["mdd"] * 100.0 if bm.get("mdd") is not None else None
     except Exception:
@@ -651,8 +582,7 @@ def paper_summary(surface: str = "kr_mock") -> dict:
 
     # 5) 거래비용 계기 (누적 수수료·세금 → 회전율·드래그)
     try:
-        from lib import mock_generations
-        crows = mock_generations.active_rows(hist, "cost")   # 마감 세대 비용을 현재 세대 NAV 로 나누지 않음
+        crows = mock_generations.verified_costs(hist)
         tot_cost = sum(float(r.get("cost", 0) or 0) for r in crows)
         tot_notional = sum(float(r.get("notional", 0) or 0) for r in crows)
         if tot_cost > 0:
@@ -678,8 +608,6 @@ def paper_summary(surface: str = "kr_mock") -> dict:
                 r["name"] = r["ticker"]
         out["decisions"] = rows
         out["scorecard"] = paper_scorecard(rows)
-        if not out["positions"]:
-            out["positions"] = _reconstruct_positions_from_history(hist, rows, cur)
     except Exception:
         pass
     return out
@@ -1695,11 +1623,13 @@ def intraday_day(market: str, date: str) -> dict:
     mk = market.upper()
     out: dict = {"rows": [], "symbols": []}
     try:
+        from lib.intraday_integrity import quarantined
         from ml.adaptive import Ledger
         led = Ledger(f"{mk.lower()}_intraday")
-        outs = {o["decision_id"]: o for o in led.read_outcomes() if o.get("decision_id")}
+        excluded = quarantined(led)
+        outs = {o["decision_id"]: o for o in led.read_outcomes() if o.get("decision_id") not in excluded}
         out["rows"] = [{**d, **(outs.get(d["id"]) or {})}
-                       for d in led.read_decisions() if d.get("date") == date]
+                       for d in led.read_decisions() if d.get("date") == date and d.get("id") not in excluded]
         out["symbols"] = list(dict.fromkeys(r.get("ticker") for r in out["rows"] if r.get("ticker")))
     except Exception as e:
         out["error"] = str(e)

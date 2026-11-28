@@ -174,9 +174,10 @@ kis_stream 심볼 캡(KR/US 각 10, 41심볼/세션)과 양립하도록 단기 �
 
 ### 2.3 모의 주문
 
-- KR: `kiwoom_mock.place_order(code, qty, side, price)` — 지정가(best 호가), 모의 도메인 하드락 유지
-- US: `kis_mock.place_order(symbol, qty, side, price)` — 정수주·지정가
-- 주문 실패(`ok=False` — RC4058 장종료 등)는 재시도 없이 스킵·다음 분 재평가 (중복체결 방지 원칙 유지)
+- 단기 엔진은 가상체결 전용이다. 설정으로 주문 접수를 단기 체결로 전환할 수 없다.
+- 정규장 주문 경계는 거래소 캘린더의 휴일·조기폐장·지연 개장을 반영한다. 장외에는 신규 주문하지 않는다.
+- 주문 접수 응답은 체결이 아니다. 리밸런싱 주문은 브로커 주문번호로 대사한 체결 수량과 가격만 차트에 표시한다.
+- 단기 가상체결은 교차·비유한 호가 또는 독립 거래가와 15% 넘게 어긋난 호가를 쓰지 않는다. 장부 오염 시 원본과 격리 ID를 보존하고 손익·사이징·학습 집계에서 함께 제외한다.
 - **실계좌 경로 0** — 기존 하드락·grep 강제 테스트 불변
 
 ---
@@ -206,7 +207,7 @@ kis_stream 심볼 캡(KR/US 각 10, 41심볼/세션)과 양립하도록 단기 �
 | 변수 | 기본 | 역할 |
 |------|------|------|
 | `INTRADAY_MOCK_ENABLED` | `false` | 마스터 게이트 — off 면 크론 no-op |
-| `INTRADAY_SHADOW_ONLY` | `true` | 가상체결만 원장 기록·모의 주문 0 (게이트 통과 후에만 false) |
+| `INTRADAY_SHADOW_ONLY` | `true` | 가상체결만 원장 기록. `false`면 오류로 종료 |
 | `INTRADAY_MARKETS` | `kr,us` | 활성 시장 |
 | `INTRADAY_BAR_INTERVAL` | `1m` | 판단 봉 (5m 신호는 리샘플) |
 | `INTRADAY_SLEEVE_FRAC` | `0.10` | 모의 NAV 중 단기 슬리브 비율 |
@@ -228,6 +229,15 @@ kis_stream 심볼 캡(KR/US 각 10, 41심볼/세션)과 양립하도록 단기 �
 추가 하드가드: realtime heartbeat/심볼 신선도 실패(기존 `REALTIME_*_STALE_S`) → **신규 진입 금지,
 청산만 REST(`kis_quote`/`kiwoom_mock.get_price`) 폴백으로 수행.**
 
+일반 일간 모의 계좌는 주문을 보내기 직전에 로컬 주문 의도를 기록하고, KIS·키움의 브로커 주문번호와
+체결조회로 확인된 수량·가격만 체결 마커와 비용에 반영한다. 응답이 유실되어 번호가 없으면 해당 종목의
+후속 주문을 보류하고, 운영자가 브로커 주문 내역을 확인해야 한다. 잔고 변화나 레거시 접수 기록으로
+체결을 추정하지 않는다. 휴장일 NAV는 성과에서 제외되며, 저장된 NAV와 지수는 동일 거래일까지만 비교한다.
+
+미국 단기 가상체결 감사 복구: `scripts/repair_us_intraday_integrity.py`는 2026-08-31 CONL 오류와
+그 손익에 의존한 후속 체결을 격리한다. 원본은 보존하고 손익·사이징·학습 입력만 재계산한다.
+원장에만 남아 있는 가상 포지션에 임의 청산가를 기록하지 않는다.
+
 ---
 
 ## 5. 단계별 로드맵
@@ -236,7 +246,7 @@ kis_stream 심볼 캡(KR/US 각 10, 41심볼/세션)과 양립하도록 단기 �
 |-------|------|------|------|
 | **0 수집·shadow** | kis_stream bar sink + intraday_bars + axes/policy + 엔진(shadow) + 차트 마커 | 2–4주 가동 | 분봉 데이터 축적 + shadow 원장 (트레이드 수백 건) |
 | **1 게이트** | shadow 원장 평가 — 순비용 기대치·PSR·PBO (`ml/validation` 재사용), 축별 verdict | 평가 1회 | GO/OBSERVE/NO-GO 정직 공개 (`/evolve`·대시보드) |
-| **2 모의 집행** | GO 축만 `INTRADAY_SHADOW_ONLY=false` — 슬리브 캡·리포트 통합 | 게이트 통과 시 | 모의 체결 + 차트 ▲▼ + 일일 보고 |
+| **2 모의 집행** | 별도 브로커 체결 대사와 슬리브별 잔고 분리가 전제 | 게이트 통과 후 별도 검증 | 모의 체결 + 차트 ▲▼ + 일일 보고 |
 | **3 진화** | 주간 재적합·챔피언-챌린저·evolution 텔레메트리 | 상시 | 축 가중 자동 갱신 (OOS 게이트) |
 
 **신규 파일**: `providers/intraday_bars.py` · `ml/intraday_axes.py` · `ml/intraday_policy.py` ·

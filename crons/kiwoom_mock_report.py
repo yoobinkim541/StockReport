@@ -247,7 +247,7 @@ def _recent_decisions(since: str | None) -> tuple[list[dict], str | None]:
     return recent, last_date
 
 
-def build_report(html: bool = False, detail: bool | None = None) -> str:
+def build_report(html: bool = False, detail: bool | None = None, *, balance: dict | None = None) -> str:
     """모의 현황 리포트 문자열.
 
     기본은 compact 출력이다. detail=True 또는 KIWOOM_MOCK_REPORT_DETAIL=true 일 때만
@@ -255,7 +255,7 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
     """
     _B = fmt.b if html else (lambda x: x)
     detail = _detail_mode(detail)
-    bal = kiwoom_mock.get_balance()
+    bal = kiwoom_mock.get_balance() if balance is None else balance
     today = datetime.now(KST)
     hdr = (f"🧪 [모의] 국내 모의투자 · "
            f"{today.strftime('%Y-%m-%d')} ({_WEEKDAY_KR[today.weekday()]}) {today.strftime('%H:%M')} KST")
@@ -282,10 +282,9 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
     # NAV 시계열 → 인셉션·전일·전략 MDD
     snaps = _snapshots()
     inception_nav = float(snaps[0]["nav"]) if snaps else SEED_KRW
-    inception_date = str(snaps[0]["date"])[:10] if snaps else today.strftime("%Y-%m-%d")
     today_d = today.strftime("%Y-%m-%d")
-    prev = [s for s in snaps if str(s["date"])[:10] < today_d]
-    prev_nav = float(prev[-1]["nav"]) if prev else inception_nav
+    inception_date = mock_generations.snapshot_day(snaps[0]) if snaps else today_d
+    prev_nav = mock_generations.previous_day_nav(snaps, today_d) or inception_nav
 
     from ml.adaptive import reward as _reward
     nav_series = [float(s["nav"]) for s in snaps] + [float(nav)]
@@ -315,7 +314,7 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
     if life_inception_date:
         try:
             from providers import market_data
-            kospi_life = market_data.fetch_kospi_stats(life_inception_date)
+            kospi_life = market_data.fetch_kospi_stats(life_inception_date, until_date=lifetime.get("end_date"))
         except Exception as e:
             logger.warning("KOSPI 전체 통계 실패: %s", e)
             kospi_life = {"return_pct": None, "mdd": None}
@@ -332,7 +331,7 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
 
     try:
         import store
-        crows = mock_generations.active_rows(store.all("kr_mock_history"), "cost")
+        crows = mock_generations.verified_costs(store.all("kr_mock_history"))
     except Exception:
         crows = []
     tot_cost = sum(float(r.get("cost", 0) or 0) for r in crows)
@@ -458,9 +457,8 @@ def build_report(html: bool = False, detail: bool | None = None) -> str:
     cost_detail: list[str] = []
     if tot_cost > 0 and turnover is not None:
         cost_detail.extend([
-            f"누적 {fmt.money(tot_cost, '₩', abbrev=True)} · 회전율 {turnover:.0f}%",
-            f"비용 차감 후 누적 {fmt.spct(cum_ret - drag)}",
-            f"성과 차감: -{drag:.2f}%p",
+            f"확인 체결 기준 추정 비용 {fmt.money(tot_cost, '₩', abbrev=True)} · 회전율 {turnover:.0f}%",
+            f"초기 NAV 대비 비용 {drag:.2f}% (브로커 NAV 수익률에 재차 차감하지 않음)",
         ])
     lines.extend(_detail_block("비용 체크", cost_detail, html=html))
 
@@ -525,20 +523,27 @@ def main() -> int:
         logger.info("KIWOOM_MOCK_ENABLED 아님 — 현황 보고 생략")
         return 0
 
-    text = build_report()
+    from lib import mock_fills
+    from lib.market_sessions import scheduled_session
 
-    # EOD NAV 스냅샷 적재(종가 NAV 시계열 — 전일대비는 이전 날짜 기준이라 동일자 중복 무해)
+    if scheduled_session("KR", eod=True) is None:
+        logger.info("KR 정규장 종가 세션 아님 — 기록·보고 생략")
+        return 0
+    bal = kiwoom_mock.get_balance()
+    success = False
     try:
-        bal = kiwoom_mock.get_balance()
+        mock_fills.reconcile("KR")
         res = mock_generations.record_snapshot(
             "kr_mock_history", nav=bal.get("nav"), cash=bal.get("cash_krw"),
             positions=bal.get("positions") or {}, at="eod", seed=SEED_KRW,
             problem=mock_generations.balance_problem(bal))
+        success = res["recorded"]
         if not res["recorded"]:
             logger.warning("EOD 스냅샷 미기록 — 잔고 이상(%s)", res["reason"])
     except Exception as e:
         logger.warning("EOD 스냅샷 실패: %s", e)
 
+    text = build_report(balance=bal)
     try:
         import notify
         notify.send_telegram(text, token=os.getenv("STOCK_BOT_TOKEN"),
@@ -546,7 +551,7 @@ def main() -> int:
     except Exception as e:
         logger.warning("텔레그램 발송 실패: %s", e)
     logger.info("현황 보고 완료")
-    return 0
+    return 0 if success else 1
 
 
 if __name__ == "__main__":

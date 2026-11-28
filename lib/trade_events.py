@@ -115,50 +115,30 @@ def trades_for_ticker(ticker: str, *, include_mock: bool = True) -> list[dict]:
     if not target:
         return []
     rows = []
+    # Historical mock markers were emitted at submission time, not at execution.
+    legacy = {"kis_mock", "kiwoom_mock", "us_mock_history", "kr_mock_history",
+              "us_mock_track", "kiwoom_mock_track", "kr_mock_track"}
+    from lib.intraday_integrity import quarantined
+    from ml.adaptive import Ledger
+
+    market = "KR" if target.isdecimal() and len(target) == 6 else "US"
+    excluded = tuple(f"intr-{did}-" for did in quarantined(Ledger(f"{market.lower()}_intraday")))
     for r in all_trades():
         if _symbol(r.get("ticker") or r.get("symbol")) != target:
             continue
         src = str(r.get("source") or "")
         acct = str(r.get("account") or "")
+        if src in legacy or (src == "intraday_mock" and
+                             (acct != "shadow" or str(r.get("event_id") or "").startswith(excluded))):
+            continue
         if not include_mock and ("mock" in src or "mock" in acct):
             continue
         rows.append(r)
-    return rows
+    if include_mock:
+        from lib.mock_fills import chart_fills
 
-
-def import_mock_history(collection: str, *, market: str) -> int:
-    """Best-effort one-shot import from legacy mock order history rows."""
-    try:
-        import store
-        rows = store.all(collection)
-    except Exception:
-        return 0
-    added = 0
-    for r in rows:
-        if r.get("kind") != "order" or not r.get("ok"):
-            continue
-        ticker = r.get("ticker") or r.get("symbol") or r.get("code")
-        if market == "KR" and ticker and "." not in str(ticker):
-            ticker = f"{ticker}.KS"
-        try:
-            rec = record_trade(
-                ticker=ticker,
-                side=r.get("side"),
-                qty=r.get("qty"),
-                price=r.get("price"),
-                account=f"{market.lower()}_mock",
-                source=f"{market.lower()}_mock_history",
-                market=market,
-                timestamp=r.get("date"),
-                confirmed=True,
-                note=r.get("reason", ""),
-                event_id=f"legacy:{collection}:{r.get('date')}:{ticker}:{r.get('side')}:{r.get('qty')}",
-            )
-            added += 1 if rec else 0
-        except Exception:
-            continue
-    return added
-
+        rows.extend(chart_fills(market, ticker))
+    return sorted(rows, key=lambda r: str(r.get("timestamp") or r.get("date") or ""))
 
 def remove_event(event_id: str) -> bool:
     """event_id 이벤트 1건 제거 (undo 전용) — store.replace_all 원자 교체. 성공 True.

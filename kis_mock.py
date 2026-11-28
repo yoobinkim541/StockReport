@@ -37,6 +37,7 @@ _TOKEN_URL = "/oauth2/tokenP"
 _HASHKEY_URL = "/uapi/hashkey"
 _ORDER_URL = "/uapi/overseas-stock/v1/trading/order"
 _BALANCE_URL = "/uapi/overseas-stock/v1/trading/inquire-balance"
+_FILLS_URL = "/uapi/overseas-stock/v1/trading/inquire-ccnl"
 _PSAMOUNT_URL = "/uapi/overseas-stock/v1/trading/inquire-psamount"
 _PRICE_URL = "/uapi/overseas-price/v1/quotations/price"
 
@@ -45,6 +46,7 @@ _TR_BUY = "VTTT1002U"     # 미국 매수(모의) — 라이브 미확정
 _TR_SELL = "VTTT1001U"    # 미국 매도(모의) — 라이브 미확정
 _TR_BALANCE = "VTTS3012R"  # 해외 잔고(모의) — ✅ 라이브 확정 (포지션·P&L)
 _TR_PSAMOUNT = "VTTS3007R"  # 해외 매수가능금액(모의) — ✅ 2026-11-19 라이브 확인 (USD 현금·환율)
+_TR_FILLS = "VTTS3035R"
 _TR_PRICE = "HHDFS00000300"  # 해외 현재가(모의/실전 공용) — ✅ 라이브 확정 (레이트리밋 有→재시도)
 
 _TOKEN_FILE = os.path.expanduser("~/.cache/kis_mock_token.json")
@@ -403,7 +405,7 @@ def get_balance() -> dict:
                        f"{uc['integrated_usd']:,.0f}")
     return {"ok": True, "positions": positions, "pos_value": pos_value,
             "cash_usd": cash, "nav": nav, "integrated_usd": uc.get("integrated_usd"),
-            "fx": uc.get("fx"), "raw": res}
+            "fx": uc.get("fx"), "cash_error": uc.get("msg"), "raw": res}
 
 
 def _f(d: dict, key: str) -> float:
@@ -415,12 +417,41 @@ def _f(d: dict, key: str) -> float:
 
 # ── 주문 ──────────────────────────────────────────────────────────────────────
 
-def _held_shares(symbol: str) -> float | None:
-    """체결확인용 단일 종목 보유수량 — 잔고조회 자체가 실패하면 None(비교 불가)."""
-    bal = get_balance()
-    if not bal.get("ok"):
+def order_history(market_date: str) -> list[dict] | None:
+    """Broker order/fill ledger by US market date; None means the inquiry failed."""
+    cano, prdt = account()
+    headers = _headers(_TR_FILLS) if cano else None
+    if not headers:
         return None
-    return (bal.get("positions") or {}).get(symbol.upper(), {}).get("shares")
+    day = market_date.replace("-", "")
+    params = {"CANO": cano, "ACNT_PRDT_CD": prdt, "PDNO": "",
+              "ORD_STRT_DT": day, "ORD_END_DT": day, "OVRS_EXCG_CD": "",
+              "SLL_BUY_DVSN": "00", "CCLD_NCCS_DVSN": "00", "SORT_SQN": "DS",
+              "ORD_DT": "", "ORD_GNO_BRNO": "", "ODNO": "",
+              "CTX_AREA_NK200": "", "CTX_AREA_FK200": ""}
+    rows = []
+    try:
+        for _ in range(10):
+            resp = _send("GET", _MOCK_BASE + _FILLS_URL, headers=headers, params=params)
+            payload = resp.json()
+            if str(payload.get("rt_cd")) != "0":
+                logger.warning("KIS 모의 주문 대사 조회 거부: %s", payload.get("msg1"))
+                return None
+            output = payload.get("output") or []
+            rows.extend(output if isinstance(output, list) else [output])
+            if resp.headers.get("tr_cont") not in ("M", "F"):
+                return rows
+            cursor = (str(payload.get("ctx_area_nk200") or "").strip(),
+                      str(payload.get("ctx_area_fk200") or "").strip())
+            if not any(cursor) or cursor == (params["CTX_AREA_NK200"], params["CTX_AREA_FK200"]):
+                break
+            params.update(CTX_AREA_NK200=cursor[0], CTX_AREA_FK200=cursor[1])
+            headers = {**headers, "tr_cont": "N"}
+    except Exception as e:
+        logger.warning("KIS 모의 주문 대사 조회 실패: %s", e)
+        return None
+    logger.warning("KIS 모의 주문 대사 연속조회 중단")
+    return None
 
 
 def _post_order_once(url: str, headers: dict, body: dict) -> dict | None:
@@ -435,12 +466,8 @@ def place_order(symbol: str, qty: int, side: str, price: float,
                 excd: str | None = None) -> dict:
     """해외 모의 주문(정수주·지정가). 계좌# 미설정/수량0 → fail-closed.
 
-    주문 POST 는 원칙적으로 재시도 금지(응답 유실 시 재시도하면 중복체결 위험) — 단, 500 등으로
-    응답을 못 받으면 재시도 전에 잔고 조회(GET·재시도 안전)로 실제 체결 여부를 먼저 확인한다:
-    체결 확인되면 재시도 없이 성공 반환, 미체결 확인되면 그때만 1회 재시도, 확인 자체가
-    안 되면(잔고조회도 실패) 재시도하지 않고 실패 반환(체결 여부 모르는 채 재시도 금지).
-
-    반환: {ok, ord_no, msg, raw}
+    응답 유실은 미접수·미체결의 증거가 아니다. 게이트웨이가 명시적으로 요청을 거부한
+    경우 외에는 재전송하지 않는다. 주문번호는 접수 증거일 뿐 체결은 별도로 조회한다.
     """
     cano, prdt = account()
     if not cano:
@@ -465,21 +492,12 @@ def place_order(symbol: str, qty: int, side: str, price: float,
     url = _MOCK_BASE + _ORDER_URL
     _assert_mock_url(url)
 
-    before = _held_shares(symbol)
     res = _post_order_once(url, h, body)
     if res is None:
-        after = _held_shares(symbol)
-        if before is not None and after is not None and after != before:
-            logger.warning("KIS 모의 주문 [%s %s] 응답 유실이었지만 실체결 확인(%s→%s) — 재시도 생략",
-                           side, symbol, before, after)
-            return {"ok": True, "ord_no": None, "msg": "체결 확인됨(주문 응답 유실)", "raw": None}
-        if before is None or after is None:
-            return {"ok": False, "ord_no": None, "msg": "요청 실패(체결여부 확인불가 — 재시도 안 함)",
-                    "raw": None}
-        logger.info("KIS 모의 주문 [%s %s] 미체결 확인 — 1회 재시도", side, symbol)
-        res = _post_order_once(url, h, body)
-        if res is None:
-            return {"ok": False, "ord_no": None, "msg": "요청 실패(재시도 후에도)", "raw": None}
-    ok = str(res.get("rt_cd", "")) == "0"
-    return {"ok": ok, "ord_no": (res.get("output") or {}).get("ODNO"),
+        return {"ok": False, "ord_no": None, "unknown": True,
+                "msg": "주문 접수 여부 확인불가 — 자동 재전송 안 함", "raw": None}
+    code = str(res.get("rt_cd", ""))
+    order_no = (res.get("output") or {}).get("ODNO")
+    return {"ok": code == "0" and bool(order_no), "ord_no": order_no,
+            "unknown": not code or (code == "0" and not order_no),
             "msg": res.get("msg1", ""), "raw": res}

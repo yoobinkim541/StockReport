@@ -659,7 +659,7 @@ def test_main_dry_run_places_no_orders(monkeypatch):
     assert ordered["n"] == 0, "dry-run 은 주문 0"
 
 
-def test_main_aborts_on_balance_failure(monkeypatch):
+def test_main_aborts_on_balance_failure(monkeypatch, paper_session):
     """잔고조회 실패 시 매수하지 않고 종료 (#8 — 블라인드 매수 방지)."""
     import kiwoom_mock_track as kt
     monkeypatch.setenv("KIWOOM_MOCK_ENABLED", "true")
@@ -672,7 +672,7 @@ def test_main_aborts_on_balance_failure(monkeypatch):
     assert ordered["n"] == 0, "잔고 실패 시 주문 0"
 
 
-def test_a_exec_fix2_main_holds_orders_when_nav_unknown(monkeypatch):
+def test_a_exec_fix2_main_holds_orders_when_nav_unknown(monkeypatch, paper_session):
     """잔고는 ok 지만 NAV/현금 요약필드 미확인(nav=None) → 보유액/시드 근사 예산으로 주문하지 않고
     실패 이벤트만 남긴 뒤 종료."""
     import kiwoom_mock_track as kt

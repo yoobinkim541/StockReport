@@ -36,7 +36,7 @@ def patched(monkeypatch):
           "rationale": {"one_line_reason": "기관 매집 + 일일신호 긍정"}}], "2026-06-26"))
     from providers import market_data
     monkeypatch.setattr(market_data, "fetch_kospi_stats",
-                        lambda since_date=None: {"return_pct": 6.0, "mdd": 0.20})
+                        lambda since_date=None, **k: {"return_pct": 6.0, "mdd": 0.20})
 
 
 def test_build_report_shows_objective_metrics(patched):
@@ -152,7 +152,7 @@ def test_main_skips_when_disabled(monkeypatch):
     assert sent["n"] == 0
 
 
-def test_a_exec_fix2_kr_eod_records_failure_event_when_nav_unconfirmed(monkeypatch):
+def test_a_exec_fix2_kr_eod_records_failure_event_when_nav_unconfirmed(monkeypatch, paper_session):
     """키움 요약필드 미확인(nav=None) 잔고는 nav=None snapshot 이 아니라 실패 이벤트로 남는다."""
     import notify
     import store
@@ -165,13 +165,13 @@ def test_a_exec_fix2_kr_eod_records_failure_event_when_nav_unconfirmed(monkeypat
     monkeypatch.setattr(rpt, "build_report", lambda *a, **k: "report")
     monkeypatch.setattr(notify, "send_telegram", lambda *a, **k: None)
 
-    assert rpt.main() == 0
+    assert rpt.main() == 1
 
     assert [(r["kind"], r.get("at"), r.get("reason")) for r in rows["kr_mock_history"]] == [
         ("snapshot_failed", "eod", "nav_missing")]
 
 
-def test_a_exec_fix2_kr_track_snapshot_uses_observed_nav_not_seed_approximation(monkeypatch):
+def test_a_exec_fix2_kr_track_snapshot_uses_observed_nav_not_seed_approximation(monkeypatch, paper_session):
     """KR 루프 시작 snapshot: 요약필드 미확인 NAV 를 보유액/시드 근사로 기록하지 않는다."""
     import kiwoom_mock_track as track
     import store

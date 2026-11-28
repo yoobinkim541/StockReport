@@ -1357,12 +1357,16 @@ def test_views_paper_summary_assembles(monkeypatch, tmp_path):
 
     hist = [{"kind": "snapshot", "date": "2026-06-01 15:40", "nav": 10_000_000.0, "cash": 1_000_000.0},
             {"kind": "snapshot", "date": "2026-06-02 15:40", "nav": 10_500_000.0, "cash": 900_000.0},
-            {"kind": "cost", "cost": 15000.0, "notional": 12_000_000.0}]
+            {"kind": "cost", "basis": "broker_fill", "cost": 15000.0, "notional": 12_000_000.0},
+            {"kind": "cost", "cost": 8000.0, "notional": 6_000_000.0}]
     monkeypatch.setattr(store, "all", lambda name, **k: list(hist))
     import kiwoom_mock
     monkeypatch.setattr(kiwoom_mock, "get_balance", lambda: {"ok": False})   # 잔고 API 불가 → 폴백
-    monkeypatch.setattr(market_data, "fetch_kospi_stats",
-                        lambda since, symbol="^KS11": {"return_pct": 2.0, "mdd": 0.05})
+    def benchmark(since, symbol="^KS11", *, until_date=None):
+        assert until_date == "2026-06-02"
+        return {"return_pct": 2.0, "mdd": 0.05}
+
+    monkeypatch.setattr(market_data, "fetch_kospi_stats", benchmark)
 
     led = adaptive.Ledger("kr_mock", base_dir=tmp_path)
     led.log_decision({"date": "2026-06-02", "ticker": "005930.KS", "side": "편입", "qty": 10,
@@ -1392,8 +1396,8 @@ def test_views_paper_summary_stitches_lifetime_across_generations(monkeypatch, t
         {"kind": "snapshot", "date": "2026-01-05 15:40", "nav": 10_000_000.0, "cash": 1_000_000.0},
         {"kind": "snapshot", "date": "2026-01-06 15:40", "nav": 8_000_000.0, "cash": 800_000.0},
         {"date": "2026-04-03 09:00", "kind": "generation_boundary", "generation": 1},
-        {"kind": "snapshot", "date": "2026-04-04 15:40", "nav": 10_000_000.0, "cash": 1_000_000.0},
-        {"kind": "snapshot", "date": "2026-04-05 15:40", "nav": 11_000_000.0, "cash": 1_100_000.0},
+        {"kind": "snapshot", "date": "2026-04-06 15:40", "nav": 10_000_000.0, "cash": 1_000_000.0},
+        {"kind": "snapshot", "date": "2026-04-07 15:40", "nav": 11_000_000.0, "cash": 1_100_000.0},
     ]
     monkeypatch.setattr(store, "all", lambda name, **k: list(hist))
     import kiwoom_mock
@@ -1404,7 +1408,7 @@ def test_views_paper_summary_stitches_lifetime_across_generations(monkeypatch, t
         "cash_krw": 1_100_000.0,
         "positions": {},
     })
-    def fake_stats(since, symbol="^KS11"):
+    def fake_stats(since, symbol="^KS11", *, until_date=None):
         if since == "2026-01-05":
             return {"return_pct": 20.0, "mdd": 0.20}
         return {"return_pct": 6.0, "mdd": 0.05}
@@ -1433,8 +1437,8 @@ def test_views_paper_summary_stitches_lifetime_across_generations(monkeypatch, t
     ]
 
 
-def test_views_paper_summary_reconstructs_positions_when_balance_unavailable(monkeypatch, tmp_path):
-    """잔고 API가 꺼져도 성공 주문 이력과 결정 원장 가격으로 보유 내역을 복원한다."""
+def test_views_paper_summary_does_not_infer_holdings_from_order_ack(monkeypatch, tmp_path):
+    """잔고 장애 중에는 접수 수량·신호 가격을 실제 보유로 표시하지 않는다."""
     import store
     from dashboard import views
     from ml import adaptive
@@ -1466,9 +1470,7 @@ def test_views_paper_summary_reconstructs_positions_when_balance_unavailable(mon
 
     assert d["balance_ok"] is False
     assert d["nav"] == 9_379_829.0
-    assert [(p["symbol"], p["shares"]) for p in d["positions"]] == [("207940", 2), ("005930", 5)]
-    assert d["positions"][0]["avg"] == 1_383_000.0
-    assert d["positions"][0]["value"] == 2_766_000.0
+    assert d["positions"] == []
     assert [r["code"] for r in d["order_history"]] == ["000270", "035720", "207940", "005930"]
 
 
@@ -1620,9 +1622,9 @@ def test_views_paper_glance_from_snapshots(monkeypatch):
     import store
     from dashboard import views
     hists = {"kr_mock_history": [
-                 {"kind": "snapshot", "nav": 10_000_000.0},
+                 {"kind": "snapshot", "date": "2026-07-23", "nav": 10_000_000.0},
                  {"kind": "cost", "cost": 1.0},                    # 스냅샷 아님 — 무시
-                 {"kind": "snapshot", "nav": 10_500_000.0}],
+                 {"kind": "snapshot", "date": "2026-07-24", "nav": 10_500_000.0}],
              "us_mock_history": [{"kind": "snapshot", "nav": 100_000.0}]}
     monkeypatch.setattr(store, "all", lambda name, **k: list(hists.get(name, [])))
     g = views.paper_glance()
@@ -1641,8 +1643,8 @@ def test_views_paper_glance_stitches_lifetime_after_boundary(monkeypatch):
                  {"kind": "snapshot", "date": "2026-01-05 06:40", "nav": 10_000_000.0},
                  {"kind": "snapshot", "date": "2026-01-06 06:40", "nav": 8_000_000.0},
                  {"kind": "generation_boundary", "generation": 1},
-                 {"kind": "snapshot", "date": "2026-04-04 06:40", "nav": 10_000_000.0},
-                 {"kind": "snapshot", "date": "2026-04-05 06:40", "nav": 11_000_000.0}],
+                 {"kind": "snapshot", "date": "2026-04-06 06:40", "nav": 10_000_000.0},
+                 {"kind": "snapshot", "date": "2026-04-07 06:40", "nav": 11_000_000.0}],
              "us_mock_history": []}
     monkeypatch.setattr(store, "all", lambda name, **k: list(hists.get(name, [])))
 

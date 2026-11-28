@@ -49,7 +49,8 @@ import pandas as pd
 import kiwoom_mock
 from lib import mock_generations
 from lib import mock_llm_execution as llm_exec
-from lib import trade_events
+from lib import market_sessions, mock_fills
+from lib.cron_common import send_cron_telegram
 from ml.mock_momentum_overlay import (build_momentum_features,
                                        inactive_momentum_overlay,
                                        score_momentum_overlay)
@@ -858,14 +859,14 @@ def _notify(nav: float | None, results: list[dict], signals: list[dict],
     else:
         _KIND_ICON = {"편입": "📥", "증액": "➕", "퇴출": "📤", "감액": "➖"}
         placed = [r for r in results if r.get("ok")]
-        failed = [r for r in results if not r.get("ok")]
+        unknown = sum(bool(r.get("unknown")) for r in results)
         if not results:
             lines.append("  주문 없음 (목표 = 현 보유)")
         llm_lines = _notify_llm_lines(nav, results, signals_by_code, name_by_code)
         for r in results:
             nm = name_by_code.get(r["code"], "")
             label = f"{r['code']} {nm}".strip()
-            mark = "✅" if r.get("ok") else "❌"
+            mark = "✅" if r.get("ok") else "⚠️" if r.get("unknown") else "❌"
             kind = r.get("kind", "매수" if r["side"] == "buy" else "매도")
             icon = _KIND_ICON.get(kind, "")
             lines.append(f"  {mark} {icon}{kind} {label} {r['qty']}주")
@@ -881,7 +882,7 @@ def _notify(nav: float | None, results: list[dict], signals: list[dict],
         if llm_lines:
             lines.extend(llm_lines)
         lines.append("━━━━━━━━━━━━━━━━━━━━━━━")
-        lines.append(f"  집행 {len(placed)} · 실패 {len(failed)}")
+        lines.append(f"  접수 {len(placed)} · 응답 미확인 {unknown} · 실패 {len(results) - len(placed) - unknown} (체결 별도 대사)")
     if llm_note:
         lines.append(f"  {llm_note}")
     lines.append("  ⚠️ 모의투자 — 실거래 아님")
@@ -943,6 +944,14 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("KIWOOM_MOCK_ENABLED 아님 — 모의 페이퍼트레이딩 생략 (모의투자 신청 후 활성화)")
         return 0
 
+    session = None
+    if not dry:
+        session = market_sessions.scheduled_session("KR")
+        if session is None:
+            logger.info("KR 정규장 주문 세션 아님 — 주문·기록 생략")
+            return 0
+        mock_fills.reconcile("KR")
+
     bal = kiwoom_mock.get_balance()
     balance_issue = mock_generations.balance_problem(bal)
     if balance_issue:
@@ -951,6 +960,8 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("모의 잔고 조회 실패(%s) — 주문 보류", balance_issue)
         if not dry:
             _record_snapshot(bal)
+            if not send_cron_telegram(f"⚠️ KR 모의 주문 보류 · 키움 잔고 조회 실패\n{balance_issue}"):
+                logger.warning("키움 잔고 실패 알림 발송 실패")
         return 1
     positions = bal["positions"]
     cash = bal["cash_krw"]
@@ -1074,54 +1085,37 @@ def main(argv: list[str] | None = None) -> int:
     if llm_record:
         _append_history(llm_record)
 
-    from ml.adaptive import costs
     results = []
-    day_cost = day_notional = 0.0
     for o in plan:
+        if market_sessions.order_session("KR") is None:
+            logger.warning("KR 정규장 종료 — 남은 주문 보류")
+            break
+        if mock_fills.is_pending("KR", o["code"]):
+            logger.warning("이전 주문 미대사 — %s 신규 주문 보류", o["code"])
+            continue
         cur = int(positions.get(o["code"], {}).get("shares", 0) or 0)
         kind = _classify_kind(o["side"], o["qty"], cur)
+        order_id = mock_fills.begin_submission("KR", order=o, date=today, price=None)
         r = kiwoom_mock.place_order(o["code"], o["qty"], o["side"])
         results.append({**o, "kind": kind, **r})
         logger.info("%s(%s) %s %s주 → %s %s",
                     o["side"], kind, o["code"], o["qty"], "OK" if r.get("ok") else "FAIL", r.get("msg", ""))
-        # 체결분 거래비용 적립 (수수료+증권거래세 — 회전율 드래그 정직 계기)
-        if r.get("ok"):
-            px = (sig_by_code.get(o["code"], {}).get("price")
-                  or positions.get(o["code"], {}).get("cur_price") or 0)
-            notion = abs(o["qty"]) * float(px or 0)
-            day_notional += notion
-            day_cost += costs.order_cost(notion, o["side"], "KR")
-            sig = sig_by_code.get(o["code"], {})
-            trade_events.record_trade(
-                ticker=sig.get("ticker") or f"{o['code']}.KS",
-                side=o["side"],
-                qty=o["qty"],
-                price=px,
-                avg_price=positions.get(o["code"], {}).get("avg_price"),
-                account="kr_mock",
-                source="kiwoom_mock",
-                market="KR",
-                currency="KRW",
-                broker_order_id=r.get("ord_no"),
-                confirmed=True,
-                note=o.get("reason", ""),
-            )
-        # 주문별 즉시 기록 — store(현재뷰) + 불변 원장(학습/감사, 절대 삭제 안 함)
-        _append_history({"kind": "order", "code": o["code"], "side": o["side"], "qty": o["qty"],
-                         "reason": o.get("reason"), "ok": r.get("ok"), "msg": r.get("msg")})
+        mock_fills.record_submission("KR", order_id, r)
         _log_decision(ledger, sig_by_code.get(o["code"], {}), o["code"], kind, o["side"],
                       o["qty"], r.get("ok"), today, strategy_regime=strategy_regime)
+        if r.get("unknown"):
+            logger.error("키움 모의 주문 응답 미확인 — 남은 주문 보류")
+            break
         if not r.get("ok") and _order_blocker(r.get("msg")):
             logger.error("전 주문 공통 차단(%s) 감지 — 남은 주문 중단: %s",
                          _order_blocker(r.get("msg")), r.get("msg"))
             break
         time.sleep(0.5)   # 레이트리밋 여유 (모의 주문 API 429 완화 · _post 는 429 재시도)
 
-    if day_notional > 0:                       # 당일 거래비용 1건 적재 (리포트 누적·회전율용)
-        _append_history({"kind": "cost", "cost": round(day_cost, 2), "notional": round(day_notional, 2)})
+    mock_fills.reconcile("KR")
     note = " / ".join(n for n in (data_note, llm_exec.fallback_note(llm_record)) if n) or None
     _notify(nav, results, signals, llm_note=note)
-    logger.info("=== 완료: 집행 %d건 ===", sum(1 for r in results if r.get("ok")))
+    logger.info("=== 완료: 주문 접수 %d건 ===", sum(1 for r in results if r.get("ok")))
     return 0
 
 

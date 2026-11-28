@@ -103,8 +103,19 @@ def ml_activity(limit: int = 80) -> list[dict]:
     for pattern in ("*decisions*.jsonl", "*outcomes*.jsonl", "*learning*.jsonl", "news_llm_labels.jsonl"):
         paths.extend(ml_data_dir().glob(pattern))
     rows = []
+    from ml.adaptive import Ledger
+    from lib.intraday_integrity import quarantine
+
+    incident = quarantine(Ledger("us_intraday", base_dir=ml_data_dir()))
     for path in sorted(set(paths), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)[:24]:
         for row in _jsonl_tail(path, limit=40):
+            if incident and path.name.startswith("us_intraday_"):
+                if (row.get("decision_id") or row.get("id")) in incident["decisions"]:
+                    continue
+                if (path.name == "us_intraday_learning.jsonl"
+                        and row.get("date", "") >= incident["invalidated_after"]
+                        and row.get("data_revision") != incident["revision"]):
+                    continue
             row["_file"] = path.name
             row["_mtime"] = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
             rows.append(row)
@@ -438,7 +449,7 @@ def _offline_paper_summary(surface: str) -> dict:
     # 마지막 유효 snapshot 이후 잔고 조회 실패(실패 이벤트·nav=None 행) — 수치는 마지막 유효값 기준
     out["balance_failure"] = roll.get("latest_failure")
     if snaps:
-        out["nav_series"] = [{"date": str(r.get("date", ""))[:10], "nav": float(r["nav"])} for r in snaps]
+        out["nav_series"] = [{"date": mock_generations.snapshot_day(r), "nav": float(r["nav"])} for r in snaps]
         out["nav"] = current["nav"]
         out["cash"] = snaps[-1].get("cash")
         out["inception_date"] = current["start_date"]
@@ -449,7 +460,7 @@ def _offline_paper_summary(surface: str) -> dict:
     out["lifetime_cum_ret"] = lifetime["cum_return_pct"]
     out["lifetime_strat_mdd"] = lifetime["mdd_pct"]
     out["lifetime_nav_series"] = [
-        {"date": str(r.get("date", ""))[:10], "nav": float(r["nav"])}
+        {"date": mock_generations.snapshot_day(r), "nav": float(r["nav"])}
         for r in lifetime["nav_series"]
     ]
 

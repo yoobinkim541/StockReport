@@ -186,7 +186,7 @@ def _invalidate_token(tok: str) -> None:
         logger.warning("거부된 모의 토큰 정리 실패: %s", exc)
 
 
-def _post(path: str, api_id: str, body: dict) -> dict | None:
+def _post(path: str, api_id: str, body: dict, *, cursor: str | None = None) -> dict | None:
     url = _MOCK_BASE + path
     _assert_mock_url(url)
     # 토큰 거부(8005)는 1회만 새 토큰으로 재시도 — 서버 쪽에서 토큰이 무효화되면
@@ -194,8 +194,9 @@ def _post(path: str, api_id: str, body: dict) -> dict | None:
     for _auth_try in range(2):
         tok = _get_token()
         if not tok:
-            return None
-        res = _post_once(url, api_id, body, tok)
+            return {"return_code": -1, "return_msg": "토큰 없음"}
+        res = (_post_once(url, api_id, body, tok) if cursor is None
+               else _post_once(url, api_id, body, tok, cursor=cursor))
         if not _token_rejected(res) or _auth_try:
             return res
         logger.warning("모의 토큰 거부(8005) [%s] — 재발급 후 1회 재시도", api_id)
@@ -203,12 +204,14 @@ def _post(path: str, api_id: str, body: dict) -> dict | None:
     return None
 
 
-def _post_once(url: str, api_id: str, body: dict, tok: str) -> dict | None:
+def _post_once(url: str, api_id: str, body: dict, tok: str, *, cursor: str | None = None) -> dict | None:
     headers = {
         "content-type": "application/json;charset=UTF-8",
         "Authorization": f"Bearer {tok}",
         "api-id": api_id,
     }
+    if cursor:
+        headers.update({"cont-yn": "Y", "next-key": cursor})
     # 429(레이트리밋)만 재시도 — 거부=미체결 확실이라 중복체결 위험 0.
     # 500 등 다른 오류는 무재시도(주문이 이미 체결됐을 수 있어 중복 위험).
     for attempt in range(3):
@@ -217,8 +220,13 @@ def _post_once(url: str, api_id: str, body: dict, tok: str) -> dict | None:
             if r.status_code == 429 and attempt < 2:
                 time.sleep(0.6 * (attempt + 1))
                 continue
+            if r.status_code == 429:
+                return {"return_code": 429, "return_msg": "요청 한도 초과"}
             r.raise_for_status()
-            return r.json()
+            payload = r.json()
+            if cursor is not None and r.headers.get("cont-yn") == "Y":
+                payload["_next_key"] = r.headers.get("next-key") or ""
+            return payload
         except Exception as e:
             logger.error("모의 API 실패 [%s]: %s", api_id, e)
             return None
@@ -278,6 +286,27 @@ def get_balance() -> dict:
             "cash_krw": cash, "nav": nav, "raw": res}
 
 
+
+def order_history(market_date: str) -> list[dict] | None:
+    """Date-specific order executions. One row per broker execution number."""
+    body = {"ord_dt": market_date.replace("-", ""), "stk_bond_tp": "1", "mrkt_tp": "0",
+            "sell_tp": "0", "qry_tp": "0", "stk_cd": "", "fr_ord_no": "", "dmst_stex_tp": "KRX"}
+    rows, cursor = [], ""
+    for _ in range(10):
+        res = _post(_ACNT_URL, "kt00009", body, cursor=cursor)
+        if not res or str(res.get("return_code")) != "0":
+            logger.warning("키움 모의 주문 대사 조회 실패: %s", (res or {}).get("return_msg") or "응답 없음")
+            return None
+        rows.extend(res.get("acnt_ord_cntr_prst_array") or [])
+        if "_next_key" not in res:
+            return rows
+        following = res["_next_key"]
+        if not following or following == cursor:
+            break
+        cursor = following
+    logger.warning("키움 모의 주문 대사 연속조회 중단")
+    return None
+
 # ── 주문 ──────────────────────────────────────────────────────────────────────
 
 def place_order(code: str, qty: int, side: str, price: int | None = None) -> dict:
@@ -303,7 +332,11 @@ def place_order(code: str, qty: int, side: str, price: int | None = None) -> dic
         "cond_uv": "",
     }
     res = _post(_ORDER_URL, api_id, body)
-    if not res:
-        return {"ok": False, "ord_no": None, "msg": "요청 실패", "raw": None}
-    ok = res.get("return_code", -1) == 0
-    return {"ok": ok, "ord_no": res.get("ord_no"), "msg": res.get("return_msg", ""), "raw": res}
+    if res is None:
+        return {"ok": False, "ord_no": None, "unknown": True,
+                "msg": "주문 접수 여부 확인불가 — 자동 재전송 안 함", "raw": None}
+    status = str(res.get("return_code", ""))
+    order_no = res.get("ord_no")
+    return {"ok": status == "0" and bool(order_no), "ord_no": order_no,
+            "unknown": not status or (status == "0" and not order_no),
+            "msg": res.get("return_msg", ""), "raw": res}

@@ -24,6 +24,7 @@ CACHE_PATH = os.path.expanduser("~/.cache/kis_realtime_quotes.json")
 REST_CACHE_PATH = os.path.expanduser("~/.cache/rest_quotes.json")
 HEARTBEAT_KEY = "__heartbeat__"
 WS_REDIS_KEY = "quotes:ws"
+WS_SCHEMA = 2
 REST_REDIS_KEY = "quotes:rest"
 
 _REDIS_CLIENT = None
@@ -183,7 +184,17 @@ def _pick(cache: dict | None, symbol: str, max_age_s: int, *, now: float | None 
     e = cache.get(symbol) or cache.get(symbol.upper())
     if not isinstance(e, dict):
         return None
-    return e if _is_fresh(e.get("ts"), time.time() if now is None else now, max_age_s) else None
+    current = time.time() if now is None else now
+    if not _is_fresh(e.get("ts"), current, max_age_s):
+        return None
+    if e.get("src") == "kis_ws":
+        if e.get("schema") != WS_SCHEMA:
+            return None
+        if not _is_fresh(e.get("trade_ts"), current, max_age_s):
+            e = {k: v for k, v in e.items() if k not in ("price", "volume")}
+        if not _is_fresh(e.get("book_ts"), current, max_age_s):
+            e = {k: v for k, v in e.items() if k not in ("best_bid", "best_ask", "bids", "asks")}
+    return e
 
 
 def read_realtime_snapshot() -> dict[str, dict]:
@@ -230,9 +241,10 @@ def _entry(symbol: str, max_age_s: int, cache: dict | None = None) -> dict | Non
 
 def get_price(symbol: str, *, max_age_s: int = DEFAULT_STALE_S) -> float | None:
     try:
-        e = _entry(symbol, max_age_s)
-        p = e.get("price") if e else None
-        return float(p) if p else None
+        ws = _pick(_live_cache(), symbol, max_age_s)
+        rest = None if ws and ws.get("price") else _pick(_rest_cache(), symbol, max_age_s)
+        p = float((ws or {}).get("price") or (rest or {}).get("price") or 0)
+        return p if isfinite(p) and p > 0 else None
     except Exception:
         return None
 
@@ -243,7 +255,7 @@ def get_orderbook(symbol: str, *, max_age_s: int = DEFAULT_STALE_S) -> dict | No
         if not e or (e.get("best_bid") is None and e.get("best_ask") is None):
             return None
         return {"bids": e.get("bids"), "asks": e.get("asks"),
-                "best_bid": e.get("best_bid"), "best_ask": e.get("best_ask"), "ts": e.get("ts")}
+                "best_bid": e.get("best_bid"), "best_ask": e.get("best_ask"), "ts": e.get("book_ts", e.get("ts"))}
     except Exception:
         return None
 
@@ -255,16 +267,19 @@ def best(symbol: str, side: str, *, max_age_s: int = DEFAULT_STALE_S) -> float |
         return None
     px = ob.get("best_ask") if side == "buy" else ob.get("best_bid")
     try:
-        return float(px) if px else None
+        p = float(px) if px else 0
+        return p if isfinite(p) and p > 0 else None
     except (TypeError, ValueError):
         return None
 
 
 def get_volume(symbol: str, *, max_age_s: int = DEFAULT_STALE_S) -> float | None:
     try:
-        e = _entry(symbol, max_age_s)
-        v = e.get("volume") if e else None
-        return float(v) if v is not None else None
+        ws = _pick(_live_cache(), symbol, max_age_s)
+        v = (ws or {}).get("volume")
+        if v is None:
+            v = (_pick(_rest_cache(), symbol, max_age_s) or {}).get("volume")
+        return float(v) if v is not None and isfinite(float(v)) else None
     except Exception:
         return None
 
@@ -314,6 +329,9 @@ def quote_health(
         entry = cache.get(name) or cache.get(symbol) if isinstance(cache, dict) else None
         if not isinstance(entry, dict):
             missing_entries.append(source)
+            continue
+        if source == "kis_ws" and entry.get("src") == "kis_ws" and entry.get("schema") != WS_SCHEMA:
+            invalid_entries.append((source, "legacy_quote_schema"))
             continue
         try:
             age = current - float(entry.get("ts"))

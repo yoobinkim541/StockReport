@@ -149,38 +149,17 @@ def _prep_order_env(monkeypatch, fake_requests):
     monkeypatch.setattr(kis_mock, "_EXCH_FOUND", {"MSFT": "NASD"})   # 거래소 탐색 GET 생략
 
 
-def test_place_order_confirms_fill_after_lost_response(monkeypatch):
-    """500(응답유실) 후 잔고조회로 실체결(수량 변화) 확인되면 재시도 없이 성공 반환."""
+def test_place_order_neither_guesses_fill_from_holdings_nor_resends_lost_response(monkeypatch):
     fake = _FakePostSeq([RuntimeError("500 Server Error")])
     _prep_order_env(monkeypatch, fake)
-    calls = iter([{"ok": True, "positions": {"MSFT": {"shares": 0}}},
-                  {"ok": True, "positions": {"MSFT": {"shares": 1}}}])
-    monkeypatch.setattr(kis_mock, "get_balance", lambda: next(calls))
+
+    def unrelated_holdings():
+        raise AssertionError("a holdings snapshot cannot establish an order's identity or fill")
+
+    monkeypatch.setattr(kis_mock, "get_balance", unrelated_holdings)
     r = kis_mock.place_order("MSFT", 1, "buy", 100.0)
-    assert r["ok"] is True and "체결 확인됨" in r["msg"]
-    assert fake.calls == 2                                   # hashkey + 주문 1회뿐 (재시도 안 함)
-
-
-def test_place_order_retries_once_after_confirmed_no_fill(monkeypatch):
-    """500 후 잔고조회로 미체결 확인되면 그때만 1회 재시도, 재시도 성공 시 정상 결과 반환."""
-    fake = _FakePostSeq([RuntimeError("500 Server Error"),
-                         _FakeResponse({"rt_cd": "0", "msg1": "체결", "output": {"ODNO": "123"}})])
-    _prep_order_env(monkeypatch, fake)
-    monkeypatch.setattr(kis_mock, "get_balance",
-                        lambda: {"ok": True, "positions": {"MSFT": {"shares": 0}}})   # 변화 없음
-    r = kis_mock.place_order("MSFT", 1, "buy", 100.0)
-    assert r["ok"] is True and r["ord_no"] == "123"
-    assert fake.calls == 3                                   # hashkey + 주문 시도 2회(원본+재시도)
-
-
-def test_place_order_no_retry_when_fill_status_unknown(monkeypatch):
-    """잔고조회 자체가 실패해 체결여부를 확인 못 하면 — 재시도 없이 실패 반환(중복체결 위험 회피)."""
-    fake = _FakePostSeq([RuntimeError("500 Server Error")])
-    _prep_order_env(monkeypatch, fake)
-    monkeypatch.setattr(kis_mock, "get_balance", lambda: {"ok": False})
-    r = kis_mock.place_order("MSFT", 1, "buy", 100.0)
-    assert r["ok"] is False and "확인불가" in r["msg"]
-    assert fake.calls == 2                                   # hashkey + 주문 1회뿐 — 재시도 안 함
+    assert r["ok"] is False and r["unknown"] and r["ord_no"] is None
+    assert fake.calls == 2
 
 
 class _RateLimited(_FakeResponse):

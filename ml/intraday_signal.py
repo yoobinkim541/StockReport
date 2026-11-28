@@ -54,24 +54,15 @@ INTRADAY_SENT_STATE_PATH = CACHE_DIR / "intraday_sent_signals.json"
 # ── 장 운영 시간 판별 ─────────────────────────────────────────────────────────
 
 def is_us_market_open() -> bool:
-    """미국 뉴욕증권거래소 장중 여부 (ET 기준, 서머타임 자동 적용)."""
-    now_et = datetime.now(ET)
-    # 토/일 제외
-    if now_et.weekday() >= 5:
-        return False
-    t = now_et.time()
-    from datetime import time
-    return time(9, 30) <= t <= time(16, 0)
+    from lib.market_sessions import order_session
+
+    return order_session("US", datetime.now(ET)) is not None
 
 
 def is_kr_market_open() -> bool:
-    """한국 KRX 장중 여부 (KST 09:00~15:30, 월~금)."""
-    now_kst = datetime.now(KST)
-    if now_kst.weekday() >= 5:
-        return False
-    t = now_kst.time()
-    from datetime import time
-    return time(9, 0) <= t <= time(15, 30)
+    from lib.market_sessions import order_session
+
+    return order_session("KR", datetime.now(KST)) is not None
 
 
 def market_status() -> dict:

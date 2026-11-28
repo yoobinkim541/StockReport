@@ -46,6 +46,30 @@ os.environ.setdefault("STOCK_REPORT_OHLC_CACHE_DIR", os.path.join(_TMPDIR, "ohlc
 os.environ.setdefault("STOCK_REPORT_DATA_DIR", os.path.join(_TMPDIR, "legacy-data"))
 
 
+@pytest.fixture
+def paper_session(monkeypatch):
+    from datetime import datetime, timezone
+    from lib import market_sessions, mock_generations
+
+    # Noon ET, 02:00 KST next day; both dates are sessions for their test inputs.
+    instant = datetime(2026, 11, 25, 17, tzinfo=timezone.utc)
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr(mock_generations, "datetime", Frozen)
+    local_time = market_sessions.local_time
+    monkeypatch.setattr(market_sessions, "local_time", lambda market, now=None: local_time(market, now or instant))
+    monkeypatch.delenv("STOCK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("STOCK_BOT_CHAT_ID", raising=False)
+    monkeypatch.setattr(market_sessions, "scheduled_session",
+                        lambda market, **k: market_sessions.session_bounds(market, instant.date()))
+    monkeypatch.setattr(market_sessions, "order_session",
+                        lambda market, **k: market_sessions.session_bounds(market, instant.date()))
+
+
 # The topic fixtures archive their sources on 2026-10-15 and 2026-10-20 with the default retention, while the
 # public-target and rollout checks read the wall clock. From mid-November 2026 every archived fixture had expired
 # and the topic tests failed on the date alone. Tests that need those sources live set the clock with this.

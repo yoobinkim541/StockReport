@@ -106,6 +106,7 @@ def test_cache_first_skips_download(monkeypatch):
         {"Close": np.arange(60, dtype=float) + 1.0},
         index=pd.date_range("2024-01-01", periods=60, freq="B"),
     )
+    df.columns = pd.Index(df.columns, dtype="string")
     data_pipeline._save_cache("price_CACHED_120d", df)
 
     called = {"n": 0}
@@ -119,7 +120,8 @@ def test_cache_first_skips_download(monkeypatch):
     out = data_pipeline.fetch_prices(["CACHED"], days=120, batch_size=20)
     assert called["n"] == 0
     assert "CACHED" in out
-    assert len(out["CACHED"]) == 60
+    pd.testing.assert_series_equal(out["CACHED"]["Close"], df["Close"])
+    assert out["CACHED"].columns.dtype == object
 
 
 def test_collector_preserves_timezone_aware_event_index_and_snapshot(monkeypatch):

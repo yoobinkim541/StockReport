@@ -503,7 +503,7 @@ def _engine_tests(tmp: str) -> list[str]:
 
     # 모킹 — 원본 보관 후 복원
     saved = {
-        "_market_open": eng._market_open, "_news_events": eng._news_events,
+        "_now_local": eng._now_local, "order_session": eng.order_session, "_news_events": eng._news_events,
         "_record_event": eng._record_event, "_rest_price": eng._rest_price,
         "LEDGER": eng._LEDGER_BASE,
         "iu_refresh": iu.refresh, "iu_current": iu.current_universe,
@@ -512,10 +512,10 @@ def _engine_tests(tmp: str) -> list[str]:
         "rq_fresh": rq.is_fresh, "rq_ob": rq.get_orderbook,
     }
 
-    # 세션: 확정 30봉 — 25봉째부터 OR 돌파+거래량 급증. 지금 KST 분에 끝나게 정렬.
+    # 세션: 확정 35봉 — 마지막 3봉에서 OR 돌파·거래량 급증.
     from datetime import timedelta
     from zoneinfo import ZoneInfo
-    now_kst = datetime.now(ZoneInfo("Asia/Seoul"))
+    now_kst = datetime.now(ZoneInfo("Asia/Seoul")).replace(hour=9, minute=35)
     n_bars = 35                                 # 레짐 ER(31봉)까지 계산되게
     start = now_kst.replace(second=0, microsecond=0) - timedelta(minutes=n_bars)
     idx = pd.date_range(start, periods=n_bars, freq="min")   # start 가 tz-aware(KST)
@@ -538,7 +538,8 @@ def _engine_tests(tmp: str) -> list[str]:
 
     try:
         eng._LEDGER_BASE = ledger_dir
-        eng._market_open = lambda mk: mk == "KR"
+        eng._now_local = lambda mk: now_kst
+        eng.order_session = lambda mk, now: (idx[0], now_kst + timedelta(minutes=120))
         eng._news_events = lambda now_epoch: []
         eng._record_event = lambda *a, **k: events.append({"sym": a[0], "side": a[2], **k})
         eng._rest_price = lambda sym, mk: float(bars_now[sym]["Close"].iloc[-1]) if sym in bars_now else None
@@ -553,11 +554,7 @@ def _engine_tests(tmp: str) -> list[str]:
 
         cfg = {**eng.load_cfg(), "shadow": True, "markets": ["KR"],
                "flat_buffer_min": 15, "entry_cutoff_min": 30}
-        # ORB 세션 시작 검증을 통과시키려면 첫 봉이 개장분이어야 함 → 개장분으로 간주되게 OPEN_MIN 조정
-        saved_open = dict(eng._OPEN_MIN)
-        eng._OPEN_MIN["KR"] = idx[0].hour * 60 + idx[0].minute
-        saved_close = dict(eng._CLOSE_MIN)
-        eng._CLOSE_MIN["KR"] = (now_kst.hour * 60 + now_kst.minute) + 120   # 마감 여유
+        # order_session was injected to cover the opening-range and exit windows.
 
         from ml.adaptive import Ledger
         state = eng._blank_state()
@@ -607,15 +604,14 @@ def _engine_tests(tmp: str) -> list[str]:
             chk("체결 이벤트(sell)", any(e["side"] == "sell" for e in events))
             chk("day_pnl 반영", state["counters"]["KR"]["day_pnl"] != 0.0)
 
-        # orphan 수리 — 원장에만 있는 당일 결정
+        # 원장에만 있는 결정은 가상의 청산 손익을 생성하지 않는다.
         led.log_decision({"id": f"{now_kst.strftime('%Y-%m-%d')}:000660:120000",
                           "date": now_kst.strftime("%Y-%m-%d"), "ticker": "000660",
                           "side": "단기진입", "qty": 3, "price": 200000.0,
                           "stop": 198000.0, "shadow": True, "ok": True})
         bars_now["000660"] = df_bo * 3
-        n_rep = eng._repair_orphans(state, "KR", led)
-        chk("orphan 수리 1건", n_rep == 1)
-        chk("orphan outcome 기록", any(o["exit_reason"] == "orphan_repair" for o in led.read_outcomes()))
+        chk("미대사 거래 표시", eng._untracked_shadows(state, led) == [f"{now_kst:%Y-%m-%d}:000660:120000"])
+        chk("미대사 거래에 outcome 없음", not any(o.get("ticker") == "000660" for o in led.read_outcomes()))
 
         # state 왕복
         saved_sp = eng.STATE_PATH
@@ -625,14 +621,12 @@ def _engine_tests(tmp: str) -> list[str]:
         chk("state 왕복", st2["counters"]["KR"]["trades"] == state["counters"]["KR"]["trades"])
         eng.STATE_PATH = saved_sp
 
-        failures.extend(failures_local)
-        eng._OPEN_MIN.update(saved_open)
-        eng._CLOSE_MIN.update(saved_close)
     except Exception as e:
         import traceback
         failures.append(f"❌ engine: 예외 — {e}\n{traceback.format_exc()[-500:]}")
     finally:
-        eng._market_open = saved["_market_open"]
+        eng._now_local = saved["_now_local"]
+        eng.order_session = saved["order_session"]
         eng._news_events = saved["_news_events"]
         eng._record_event = saved["_record_event"]
         eng._rest_price = saved["_rest_price"]

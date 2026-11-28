@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """intraday_mock_track.py — 단기(1분봉) 모의 트레이딩 엔진 (매 1분 크론).
 
-흐름(열린 시장만): ⓪유니버스 갱신 → ①롤오버·orphan 수리 → ②bar·호가 적재 →
+흐름(열린 시장만): ⓪유니버스 갱신 → ①롤오버·원장 대사 → ②bar·호가 적재 →
 ③일손실 halt → ④청산(진입보다 항상 먼저) → ⑤진입(축 점수+하드가드).
 
 규율 (docs/intraday-mock-trading-design.md):
-  - **shadow 기본**(INTRADAY_SHADOW_ONLY=true): 가상체결(best 호가+보수 페널티)만
-    원장·trade_events 기록. live 도 모의 어댑터(kiwoom_mock·kis_mock)만 — 실계좌 주문 경로 0.
+  - 단기 엔진은 가상체결만 기록한다. 브로커 주문 접수를 단기 체결로 계산하지 않는다.
   - 원장 id 는 f"{date}:{ticker}:{HHMMSS}" 명시(하루 다회 트레이드 — 기본 date:ticker 멱등 충돌 방지).
   - 청산 즉시 net-of-cost 보상 log_outcome (fwd_excess = 실현 net R — 주간 학습 원천).
-  - state(~/.cache/intraday_mock_state.json)가 포지션의 유일 권위 — 손상 시 orphan 수리로 원장 정합 복구.
+  - state(~/.cache/intraday_mock_state.json)가 포지션의 권위 — state 유실 시 청산을 만들어내지 않는다.
 
 크론: * * * * * flock -n /tmp/intraday_mock_track.lock uv run python crons/intraday_mock_track.py
      INTRADAY_MOCK_ENABLED=false(기본) 면 즉시 no-op.
@@ -34,6 +33,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from dotenv import load_dotenv
 load_dotenv()
 
+from lib.market_sessions import order_session
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
@@ -41,8 +42,6 @@ STATE_PATH = os.path.expanduser("~/.cache/intraday_mock_state.json")
 _LEDGER_BASE = None          # 테스트 주입용 (None = 기본 ~/reports/ml-data)
 
 _TZ = {"KR": ZoneInfo("Asia/Seoul"), "US": ZoneInfo("America/New_York")}
-_OPEN_MIN = {"KR": 9 * 60, "US": 9 * 60 + 30}
-_CLOSE_MIN = {"KR": 15 * 60 + 30, "US": 16 * 60}
 _SEED_ENV = {"KR": ("KIWOOM_MOCK_SEED", 10_000_000.0), "US": ("KOREA_MOCK_SEED", 100_000.0)}
 _DEFAULT_MAX_CONCURRENT = 0  # 0 = 제한 없음. 남은 일손실 예산이 실제 제한자.
 
@@ -160,7 +159,7 @@ def load_state() -> dict:
     except FileNotFoundError:
         return _blank_state()
     except Exception as e:
-        logger.warning("state 손상 — 빈 상태로 시작(orphan 수리가 원장 복구): %s", e)
+        logger.warning("state 손상 — 빈 상태에서 원장 대사: %s", e)
         return _blank_state()
 
 
@@ -178,10 +177,6 @@ def save_state(state: dict) -> None:
 def _now_local(mk: str) -> datetime:
     return datetime.now(_TZ[mk])
 
-
-def _market_open(mk: str) -> bool:
-    from ml.intraday_signal import is_kr_market_open, is_us_market_open
-    return is_kr_market_open() if mk == "KR" else is_us_market_open()
 
 
 def _rest_price(sym: str, mk: str) -> float | None:
@@ -243,39 +238,14 @@ def _news_events(now_epoch: float) -> list[dict]:
     return out
 
 
-# ── 체결 (shadow 가상 / live 모의 어댑터) ─────────────────────────────────────
+# ── 가상체결 ──────────────────────────────────────────────────────────────
 
-def _fill(side: str, sym: str, qty: int, mk: str, *, shadow: bool,
-          orderbook: dict | None, last_price: float | None,
-          dry: bool = False) -> dict | None:
-    """반환 {price, penalty_per_share, ok, mode} | None(가격 원천 전무·주문 실패)."""
+def _fill(side: str, mk: str, *, orderbook: dict | None, last_price: float | None) -> dict | None:
     from ml import intraday_axes as ax
-    bb = (orderbook or {}).get("best_bid")
-    ba = (orderbook or {}).get("best_ask")
-    vf = ax.virtual_fill(side, bb, ba, last_price, mk)
-    if vf is None:
-        return None
-    px, penalty = vf
-    if shadow or dry:
-        return {"price": px, "penalty": penalty, "ok": True, "mode": "shadow"}
-    try:
-        if mk == "KR":
-            import kiwoom_mock
-            if not kiwoom_mock.is_enabled():
-                return {"price": px, "penalty": penalty, "ok": True, "mode": "shadow"}
-            r = kiwoom_mock.place_order(sym, qty, side, price=int(px))
-        else:
-            import kis_mock
-            if not kis_mock.is_enabled():
-                return {"price": px, "penalty": penalty, "ok": True, "mode": "shadow"}
-            r = kis_mock.place_order(sym, qty, side, price=px)
-    except Exception as e:
-        logger.warning("모의 주문 예외 %s %s: %s", side, sym, e)
-        return None
-    if not r.get("ok"):
-        logger.warning("모의 주문 거부 %s %s: %s", side, sym, r.get("msg"))
-        return None
-    return {"price": px, "penalty": penalty, "ok": True, "mode": "live"}
+
+    vf = ax.virtual_fill(side, (orderbook or {}).get("best_bid"),
+                         (orderbook or {}).get("best_ask"), last_price, mk)
+    return {"price": vf[0], "penalty": vf[1]} if vf else None
 
 
 def _record_event(sym: str, mk: str, side: str, qty: int, px: float, *,
@@ -316,7 +286,7 @@ def _write_diag(mk: str, rec: dict, *, dry: bool = False) -> None:
 # ── 심볼 점수 (축 조립) ───────────────────────────────────────────────────────
 
 def _symbol_axes(sym: str, mk: str, df, feats, *, profile: dict, obi_samples: list,
-                 news_events: list, now_epoch: float, orb_minutes: int) -> dict | None:
+                 news_events: list, now_epoch: float, orb_minutes: int, open_min: int) -> dict | None:
     """확정 분봉 + 호가·뉴스 → 축 dict. 데이터 부족 시 None."""
     from ml import intraday_axes as ax
     if df is None or getattr(df, "empty", True) or feats is None or getattr(feats, "empty", True):
@@ -326,11 +296,11 @@ def _symbol_axes(sym: str, mk: str, df, feats, *, profile: dict, obi_samples: li
     # ORB — 프리마켓 봉 제외(US 스트림은 개장 전 틱도 옴 — 라이브 실증) 후,
     # 세션 첫 봉이 개장분일 때만 (장중 신규 편입 심볼은 결측)
     mins = df.index.hour * 60 + df.index.minute
-    sess = df[mins >= _OPEN_MIN[mk]]
+    sess = df[mins >= open_min]
     orr = None
     if len(sess) >= orb_minutes:
         sess_first = sess.index[0].hour * 60 + sess.index[0].minute
-        if sess_first <= _OPEN_MIN[mk] + 1:
+        if sess_first <= open_min + 1:
             orr = ax.opening_range(sess, orb_minutes)
     hhmm = df.index[-1].strftime("%H:%M")
     vol = float(df["Volume"].iloc[-1])
@@ -492,10 +462,9 @@ def _do_exit(state: dict, key: str, pos: dict, reason: str, ref_px: float, mk: s
     sym = pos["ticker"]
     held_qty = int(pos["qty"])
     sell_qty = min(held_qty, int(qty or held_qty))
-    if sell_qty < 1:
+    if sell_qty < 1 or not pos.get("shadow", True):
         return False
-    fill = _fill("sell", sym, sell_qty, mk, shadow=bool(pos.get("shadow", True)),
-                 orderbook=orderbook, last_price=ref_px, dry=dry)
+    fill = _fill("sell", mk, orderbook=orderbook, last_price=ref_px)
     if fill is None:
         (notes if notes is not None else []).append(f"⚠️ {sym} 청산 실패({reason}) — 다음 분 재시도")
         return False
@@ -585,9 +554,7 @@ def _do_entry(state: dict, sym: str, mk: str, axes: dict, score: float, params: 
     price, atr = meta["close"], meta.get("atr")
     if not price or not atr or atr <= 0:
         return False
-    ob_spread = None
-    if orderbook and orderbook.get("best_bid") and orderbook.get("best_ask"):
-        ob_spread = float(orderbook["best_ask"]) - float(orderbook["best_bid"])
+    ob_spread = ax.validated_spread(orderbook, price)
     friction = ax.friction_per_share(price, mk, spread=ob_spread)
     # 스탑폭 하한 = 마찰×배수 — 1분 ATR 타이트 스탑(첫 트레이드 1분 스탑아웃)·마찰 지배 방어
     stop = ax.stop_with_floor(price, atr, float(params.get("stop_atr_mult", 1.2)),
@@ -599,9 +566,8 @@ def _do_entry(state: dict, sym: str, mk: str, axes: dict, score: float, params: 
                            loss_budget=loss_budget)
     if qty < 1:
         return False
-    shadow = cfg["shadow"]
-    fill = _fill("buy", sym, qty, mk, shadow=shadow, orderbook=orderbook,
-                 last_price=price, dry=dry)
+    shadow = True
+    fill = _fill("buy", mk, orderbook=orderbook, last_price=price)
     if fill is None:
         return False
     now = datetime.now(_TZ[mk])
@@ -661,38 +627,18 @@ def _flatten_all(state: dict, mk: str, reason: str, cfg: dict, ledger,
                  *, dry=False, notes=None) -> None:
     for key in [k for k in list(state["positions"]) if k.startswith(f"{mk}:")]:
         pos = state["positions"][key]
-        px = _rest_price(pos["ticker"], mk) or float(pos["entry_price"])
-        _do_exit(state, key, pos, reason, px, mk, cfg, ledger, dry=dry, notes=notes)
+        px = _rest_price(pos["ticker"], mk)
+        if px:
+            _do_exit(state, key, pos, reason, px, mk, cfg, ledger, dry=dry, notes=notes)
+        else:
+            notes.append(f"⚠️ {pos['ticker']} 청산 보류({reason}) — 현재 가격 미확인")
 
 
-def _repair_orphans(state: dict, mk: str, ledger, *, dry=False) -> int:
-    """state 에 없는 당일 pending 결정 = orphan → 현재가로 즉시 청산 기록 (원장 정합 복구)."""
-    today = _now_local(mk).strftime("%Y-%m-%d")
+def _untracked_shadows(state: dict, ledger) -> list[str]:
+    """Without state, exit price and open quantity cannot be recovered from a decision."""
     live_ids = {p.get("decision_id") for p in state["positions"].values()}
-    n = 0
-    for d in ledger.pending():
-        if d.get("date") != today or d.get("id") in live_ids or d.get("ok") is False:
-            continue
-        if d.get("side") != "단기진입":
-            continue
-        px = _rest_price(d.get("ticker", ""), mk) or float(d.get("price") or 0)
-        if not px or dry:
-            continue
-        entry_px = float(d.get("price") or px)
-        qty = int(d.get("qty") or 0) or 1
-        rps = max(entry_px - float(d.get("stop") or entry_px * 0.995), 1e-9)
-        net = (px - entry_px) * qty          # 비용 미차감 — 수리 레코드는 보수적 참고치
-        ledger.log_outcome({
-            "decision_id": d["id"], "exit_ts": datetime.now(_TZ[mk]).isoformat(timespec="seconds"),
-            "exit_reason": "orphan_repair", "entry_price": entry_px, "exit_price": px,
-            "qty": qty, "holding_min": None, "gross_pnl": round(net, 2), "cost": 0.0,
-            "slippage_penalty": 0.0, "net_pnl": round(net, 2),
-            "realized_r": round(net / (rps * qty), 4), "fwd_excess": round(net / (rps * qty), 4),
-            "success": bool(net > 0), "date": today})
-        n += 1
-    if n:
-        logger.warning("[%s] orphan 결정 %d건 수리 (state 유실 — 현재가 청산 기록)", mk, n)
-    return n
+    return [d["id"] for d in ledger.pending() if d.get("id") not in live_ids and
+            d.get("ok") is not False and d.get("side") == "단기진입" and d.get("shadow")]
 
 
 # ── 시장별 1회 실행 ───────────────────────────────────────────────────────────
@@ -712,17 +658,23 @@ def run_market(mk: str, state: dict, cfg: dict, *, dry: bool = False) -> list[st
 
     from ml.adaptive import Ledger
     ledger = Ledger(f"{mk.lower()}_intraday", base_dir=_LEDGER_BASE)
+    if mk == "US":
+        from lib.intraday_integrity import sync_counters
 
-    if not _market_open(mk):
-        if any(k.startswith(f"{mk}:") for k in state["positions"]):
-            _flatten_all(state, mk, "stale_flat", cfg, ledger, dry=dry, notes=notes)
+        sync_counters(ledger, state, mk)
+
+    now = _now_local(mk)
+    session = order_session(mk, now)
+    if session is None:
         diag["status"] = "market_closed"
         _write_diag(mk, diag, dry=dry)
         return notes
 
-    now = _now_local(mk)
+    opened, closed = session
+    open_min = opened.hour * 60 + opened.minute
+    close_min = closed.hour * 60 + closed.minute
     now_min = now.hour * 60 + now.minute
-    today = now.strftime("%Y-%m-%d")
+    today = now.date().isoformat()
 
     # ⓪ 유니버스 (보유 유지 히스테리시스)
     held = [p["ticker"] for k, p in state["positions"].items() if k.startswith(f"{mk}:")]
@@ -736,8 +688,7 @@ def run_market(mk: str, state: dict, cfg: dict, *, dry: bool = False) -> list[st
 
     # ① 세션 롤오버 — 카운터 리셋·전일 잔존 청산
     if state["session_date"].get(mk) != today:
-        if any(k.startswith(f"{mk}:") for k in state["positions"]):
-            _flatten_all(state, mk, "stale_flat", cfg, ledger, dry=dry, notes=notes)
+        carried = any(k.startswith(f"{mk}:") for k in state["positions"])
         state["session_date"][mk] = today
         state["counters"][mk] = {"trades": 0, "day_pnl": 0.0,
                                  "sleeve_pnl_cum": (state["counters"].get(mk) or {}).get("sleeve_pnl_cum", 0.0)}
@@ -749,7 +700,8 @@ def run_market(mk: str, state: dict, cfg: dict, *, dry: bool = False) -> list[st
         state["profiles"].pop(mk, None)
         state["obi_hist"] = {k: v for k, v in state["obi_hist"].items()
                              if k not in [f"{mk}:{s}" for s in universe + held]}
-    _repair_orphans(state, mk, ledger, dry=dry)
+        if carried:
+            _flatten_all(state, mk, "stale_flat", cfg, ledger, dry=dry, notes=notes)
 
     # ② 데이터 적재 — bar·호가·신선도·프로파일
     from providers import intraday_bars, realtime_quotes
@@ -769,15 +721,14 @@ def run_market(mk: str, state: dict, cfg: dict, *, dry: bool = False) -> list[st
     dates_hist = intraday_bars.available_dates()[:-1][-20:]   # 오늘 제외 최근 20세션
     for sym in watch:
         df = intraday_bars.load_bars(sym)
+        if df is not None and not df.empty:
+            df = df.loc[(df.index >= opened) & (df.index < closed)]
         bars[sym] = df
         if df is not None and not df.empty:
             feats[sym] = compute_intraday_features(df)
         try:
             fresh[sym] = hb_ok and realtime_quotes.is_fresh(sym)
-            obs[sym] = realtime_quotes.get_orderbook(sym) if mk == "KR" else \
-                {"best_bid": realtime_quotes.best(sym, "sell"),
-                 "best_ask": realtime_quotes.best(sym, "buy"),
-                 "bids": [], "asks": []}
+            obs[sym] = realtime_quotes.get_orderbook(sym)
         except Exception:
             fresh[sym], obs[sym] = False, None
         if sym not in prof_cache and dates_hist:
@@ -795,8 +746,8 @@ def run_market(mk: str, state: dict, cfg: dict, *, dry: bool = False) -> list[st
     latest_epochs = [int(df.index[-1].timestamp() // 60) for df in bars.values()
                      if df is not None and not df.empty]
     bars_stale = (not latest_epochs
-                  or (time.time() // 60 - max(latest_epochs)) >= cfg["stale_flat_min"])
-    if bars_stale and now_min > _OPEN_MIN[mk] + cfg["stale_flat_min"]:
+                  or (now.timestamp() // 60 - max(latest_epochs)) >= cfg["stale_flat_min"])
+    if bars_stale and now_min > open_min + cfg["stale_flat_min"]:
         if any(k.startswith(f"{mk}:") for k in state["positions"]):
             _flatten_all(state, mk, "stale_flat", cfg, ledger, dry=dry, notes=notes)
         _skip("bars_stale")
@@ -820,14 +771,13 @@ def run_market(mk: str, state: dict, cfg: dict, *, dry: bool = False) -> list[st
     from ml import intraday_policy as ip
     params = ip.load_params(mk.lower())
     news_ev = _news_events(time.time())
-    close_min = _CLOSE_MIN[mk]
 
     def _score(sym):
         axes = _symbol_axes(sym, mk, bars.get(sym), feats.get(sym),
                             profile=prof_cache.get(sym) or {},
                             obi_samples=[v for _, v in state["obi_hist"].get(f"{mk}:{sym}", [])],
                             news_events=news_ev, now_epoch=time.time(),
-                            orb_minutes=cfg["orb_minutes"])
+                            orb_minutes=cfg["orb_minutes"], open_min=open_min)
         if axes is None:
             return None, None
         return axes, ip.score({k: v for k, v in axes.items() if k != "_meta"}, params, mk.lower())
@@ -861,7 +811,7 @@ def run_market(mk: str, state: dict, cfg: dict, *, dry: bool = False) -> list[st
             for leg in legs:
                 reason, ref_px = leg["reason"], leg["ref_price"]
                 if bar is None:                  # bar 부재 EOD — REST 가로 대체
-                    ref_px = _rest_price(sym, mk) or ref_px
+                    ref_px = _rest_price(sym, mk)
                 ok = _do_exit(state, key, pos, reason, ref_px, mk, cfg, ledger,
                               orderbook=obs.get(sym), dry=dry, notes=notes,
                               qty=leg.get("qty"), final=bool(leg.get("final")))
@@ -874,6 +824,12 @@ def run_market(mk: str, state: dict, cfg: dict, *, dry: bool = False) -> list[st
             state["last_processed_bar"][key] = int(df.index[-1].timestamp() // 60)
 
     # ⑤ 진입
+    orphan_ids = _untracked_shadows(state, ledger)
+    if orphan_ids:
+        logger.error("%s 원장 미대사 %d건 — 신규 진입 보류: %s", mk, len(orphan_ids), orphan_ids)
+        diag.update(status="ledger_reconciliation_required", untracked=orphan_ids)
+        _write_diag(mk, diag, dry=dry)
+        return notes
     if state["halt"].get(mk):
         diag["status"] = "halt"
         _write_diag(mk, diag, dry=dry)
@@ -933,17 +889,14 @@ def run_market(mk: str, state: dict, cfg: dict, *, dry: bool = False) -> list[st
             continue
         ob = obs.get(sym)
         meta = axes["_meta"]
-        sp = ax.spread_bps((ob or {}).get("best_bid"), (ob or {}).get("best_ask"))
-        if sp is None and mk == "US":
-            # US 무버는 KIS 등록한도(41)상 호가(ask) 미구독이 정상 — 호가 부재를 hard-block
-            # 하면 무버 진입이 영구 불가(라이브 실증: TSLA 0.61 차단). 스캐너 시총 하한($10B)
-            # + 가상체결 보수 페널티(호가 없으면 2틱)가 방어하므로 통과. KR 은 10단계 호가
-            # 구독이 보장되니 fail-closed 유지.
+        spread = ax.validated_spread(ob, meta["close"])
+        sp = spread / meta["close"] * 10000 if spread is not None else None
+        if sp is None and mk == "US" and not any((ob or {}).get(k) for k in ("best_bid", "best_ask")):
+            # US 무버는 구독 한도상 호가 없이 체결가만 올 수 있다. 수신했지만
+            # 검증 불가한 호가와 구별하고, 체결가·가상 체결 페널티를 사용한다.
             sp = 0.0
         atr = meta.get("atr")
-        _fr = ax.friction_per_share(meta["close"], mk,
-                                    spread=((ob or {}).get("best_ask") or 0)
-                                    - ((ob or {}).get("best_bid") or 0) or None)
+        _fr = ax.friction_per_share(meta["close"], mk, spread=spread)
         stop = (ax.stop_with_floor(meta["close"], atr, float(params.get("stop_atr_mult", 1.2)),
                                    _fr, floor_mult=cfg["stop_friction_mult"]) if atr else None)
         loss_budget = _remaining_loss_budget(state, mk, sleeve, cfg)
@@ -953,7 +906,7 @@ def run_market(mk: str, state: dict, cfg: dict, *, dry: bool = False) -> list[st
                if stop else 0)                      # _do_entry 와 동일 산식 — 가드 일관성
         ok, why = ax.entry_guards({
             "halt": state["halt"].get(mk, False), "now_min": now_min, "close_min": close_min,
-            "open_min": _OPEN_MIN[mk], "open_buffer_min": _cfg_market_value(cfg, "open_buffer_min", mk, 0),
+            "open_min": open_min, "open_buffer_min": _cfg_market_value(cfg, "open_buffer_min", mk, 0),
             "flat_buffer_min": cfg["flat_buffer_min"], "entry_cutoff_min": cfg["entry_cutoff_min"],
             "trades_today": c.get("trades", 0), "max_trades": cfg["max_trades"],
             "cooldown_ok": int(cfg.get("cooldown_min") or 0) <= 0
@@ -985,20 +938,25 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_cfg()
     if not cfg["enabled"] and not args.dry_run:
         return 0                                  # 마스터 게이트 — 매분 크론 no-op
+    if not cfg["shadow"]:
+        logger.error("단기 엔진은 가상체결 전용입니다. INTRADAY_SHADOW_ONLY=true를 사용하세요")
+        return 2
     state = load_state()
     if args.dry_run:
         state = json.loads(json.dumps(state))     # 사본 — 원본 state 불변
     all_notes: list[str] = []
+    failed = False
     for mk in cfg["markets"]:
         if mk not in ("KR", "US"):
             continue
         try:
             all_notes += run_market(mk, state, cfg, dry=args.dry_run)
         except Exception as e:
+            failed = True
             logger.exception("[%s] 엔진 예외: %s", mk, e)
     if args.dry_run:
         print("\n".join(all_notes) if all_notes else "(판단 없음)")
-        return 0
+        return int(failed)
     save_state(state)
     if all_notes:
         try:
@@ -1006,7 +964,7 @@ def main(argv: list[str] | None = None) -> int:
             send_cron_telegram("🕐 단기 모의\n" + "\n".join(all_notes[:15]))
         except Exception as e:
             logger.warning("알림 실패: %s", e)
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":

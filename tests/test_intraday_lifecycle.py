@@ -158,7 +158,6 @@ def test_intraday_run_records_us_entry_skip_diagnostics(monkeypatch, tmp_path):
     }, index=idx)
 
     monkeypatch.setattr(eng, "_LEDGER_BASE", str(tmp_path))
-    monkeypatch.setattr(eng, "_market_open", lambda mk: mk == "US")
     monkeypatch.setattr(eng, "_now_local", lambda mk: now.to_pydatetime())
     monkeypatch.setattr(eng, "_news_events", lambda now_epoch: [])
     monkeypatch.setattr(iu, "refresh", lambda mk, keep=None, **k: ["QQQ"])
@@ -177,8 +176,6 @@ def test_intraday_run_records_us_entry_skip_diagnostics(monkeypatch, tmp_path):
                   "epoch_min": int(idx[-1].timestamp() // 60),
                   "symbol": sym, "vol_z_tod": None, "regime_er": None},
     })
-    monkeypatch.setitem(eng._OPEN_MIN, "US", 9 * 60 + 30)
-    monkeypatch.setitem(eng._CLOSE_MIN, "US", 16 * 60)
 
     cfg = {**eng.load_cfg(), "markets": ["US"], "shadow": True,
            "sleeve_frac": 0.20, "risk_per_trade": 0.02, "daily_loss_halt": 0.01,

@@ -2,36 +2,21 @@
 from __future__ import annotations
 
 import logging
-from functools import lru_cache
 
 import pandas as pd
 
+from lib.market_sessions import local_time, session_bounds
+
 logger = logging.getLogger(__name__)
-_EXCHANGES = {"US": ("XNYS", "America/New_York"), "KR": ("XKRX", "Asia/Seoul")}
 _MINUTE = pd.Timedelta(minutes=1)
 _ENTRY_LAG = pd.Timedelta(minutes=5)
 _GRACE = pd.Timedelta(days=1)
 _YAHOO_HISTORY = pd.Timedelta(days=7)
 
 
-@lru_cache(maxsize=2)
-def market_calendar(market: str):
-    from exchange_calendars import get_calendar
-
-    return get_calendar(_EXCHANGES[market][0])
-
-
-@lru_cache(maxsize=512)
-def _session_bounds(market, date):
-    calendar = market_calendar(market)
-    if calendar.is_session(date):
-        return calendar.session_open(date), calendar.session_close(date)
-    return None
-
-
 def _snapshot(value, market):
     text = str(value or "").strip()
-    if len(text) <= 10 or market not in _EXCHANGES:
+    if len(text) <= 10:
         return None
     if text.endswith(" KST"):
         text = text[:-4] + "+09:00"
@@ -41,17 +26,17 @@ def _snapshot(value, market):
             return None
         if stamp.tzinfo is None:
             stamp = stamp.tz_localize("Asia/Seoul")
-        return stamp.tz_convert(_EXCHANGES[market][1])
-    except (ValueError, TypeError, OverflowError):
+        return pd.Timestamp(local_time(market, stamp))
+    except (KeyError, ValueError, TypeError, OverflowError):
         return None
 
 
 def regular_session(value, market: str):
-    """Return (exchange-local snapshot, UTC open, UTC close) during a regular session."""
+    """Return (snapshot, open, close) in exchange time during a regular session."""
     stamp = _snapshot(value, market)
     if stamp is None:
         return None
-    bounds = _session_bounds(market, stamp.date())
+    bounds = session_bounds(market, stamp.date())
     if bounds and bounds[0] <= stamp < bounds[1]:
         return stamp, *bounds
     return None
@@ -80,7 +65,7 @@ def _session_prices(loader, symbol, date, *, market, opened, closed, now):
         index = pd.DatetimeIndex(pd.to_datetime(frame.index, utc=True))
         mask = (index >= opened) & (index < closed) & (index + _MINUTE <= now)
         frame = pd.DataFrame(frame, copy=False).loc[mask].copy()
-        frame.index = index[mask].tz_convert(_EXCHANGES[market][1])
+        frame.index = index[mask].tz_convert(opened.tzinfo)
         frame = frame.loc[~frame.index.duplicated(keep="last")].sort_index()
         close = pd.to_numeric(frame["Close"], errors="coerce")
         return frame.loc[(close > 0) & (close < float("inf"))]
@@ -122,7 +107,7 @@ def evaluate_intraday(decision, *, steps, benchmark, now, window_payload,
     stamp = _snapshot(value, market)
     if stamp is None:
         return invalid("invalid_snapshot_timestamp")
-    bounds = _session_bounds(market, stamp.date())
+    bounds = session_bounds(market, stamp.date())
     if not bounds or not bounds[0] <= stamp < bounds[1]:
         return invalid("outside_regular_session")
     opened, closed = bounds
