@@ -481,7 +481,7 @@ def structured_chat_with_provider(prompt: str, *, max_timeout: int = 180, provid
             else:
                 call = agent._try_codex_chat if provider == "codex" else agent._try_hermes_chat
                 text = call(prompt, max_timeout=remaining, deadline=stage_deadline,
-                            search=False, reasoning_effort="medium", structured_output=True)
+                            search=False, reasoning_effort=reasoning or "medium", structured_output=True)
             on_time = time.monotonic() <= deadline
             if not isinstance(text, str) or not text.strip():
                 outcome = "no_text"

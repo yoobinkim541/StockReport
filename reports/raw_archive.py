@@ -30,6 +30,7 @@ RAW_TTL_DAYS_BY_SOURCE = {
     "saveticker_report_pdf": 180,
     "saveticker_article": 60,
     "saveticker": 60,
+    "youtube_tracker": 60,
     "telegram": 14,
     "arca": 7,
     "yahoo_finance": 30,

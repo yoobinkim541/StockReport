@@ -68,6 +68,14 @@ def default_registry() -> list[ProviderSpec]:
             timeout_seconds=180,    # 채널 화면 6회 + PDF 최대 4건(건당 15MB 상한)
         ),
         ProviderSpec(
+            "youtube_tracker",
+            ("youtube_tracker",),
+            "news",
+            source_collector.fetch_youtube_tracker_events,
+            timeout_seconds=90,     # 구글 드라이브 폴더 조회 + 자막·교정본 다운로드
+            retries=1,
+        ),
+        ProviderSpec(
             "news_rss",
             tuple(f"rss:{key}" for key, _url, _label in source_collector.NEWS_RSS_FEEDS),
             "news",
@@ -382,7 +390,11 @@ def run_providers(
         provider_availabilities: list[str] = []
         provider_errors: list[str] = []
         for source in spec.sources:
-            source_events = [row for row in events if str(row.get("source") or "") == source]
+            source_events = [
+                row for row in events
+                if str(row.get("source") or "") == source
+                or str(row.get("source") or "").startswith(f"{source}:")
+            ]
             persisted = source_collector.append_events(source_events, cache_dir=cache_dir, now=now) if source_events else 0
             total_persisted += persisted
             source_availability = source_collector._SOURCE_AVAILABILITY.get(source) or source_collector._SOURCE_AVAILABILITY.get(source.split(":", 1)[0]) or {}

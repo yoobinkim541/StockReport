@@ -491,6 +491,9 @@ def _build_distillation_prompt(page: dict) -> str:
         if "sell_side" in classes:
             prompt += ("\n증권사 리서치 글은 보도된 사실(수치·일정·공시)과 그 증권사의 견해(전망·투자의견·목표가·추천)를 "
                        "나눠 쓴다. 견해는 '○○증권은 … 것으로 전망한다'처럼 증권사에 귀속하고 확정된 사실처럼 쓰지 않는다.")
+        if "youtube_creator" in classes:
+            prompt += ("\n유튜버 영상 자막은 인용된 사실(공시·지표·보도)과 크리에이터의 개인 견해·전망을 분리해 쓰고, "
+                       "견해는 해당 채널에 귀속해 확정 사실처럼 쓰지 않는다. 협찬·광고·구독 안내 문구는 무시한다.")
     else:
         prompt += "\n원문 기사 본문이 현재 아카이브에 없을 수 있다. 이 경우 source_digest의 본문·요약·source_refs·evidence_ids만 근거로 사용하고, 확인할 수 없는 세부 사실이나 인과관계는 만들지 않는다. 근거가 충분하지 않으면 skip 한다."
     if previous:
@@ -526,7 +529,7 @@ def _parse_distillation_plan(text: str | None) -> dict | None:
     return plan
 
 
-PUBLIC_MESSAGE_CLASSES = frozenset({"community", "sell_side"})
+PUBLIC_MESSAGE_CLASSES = frozenset({"community", "sell_side", "youtube_creator"})
 
 
 def _full_body_source_class(article: dict) -> str:
@@ -540,7 +543,27 @@ def _full_body_source_class(article: dict) -> str:
         parsed = urlsplit(str(article.get("url") or ""))
     except ValueError:
         return ""
-    if parsed.scheme != "https" or parsed.query or parsed.fragment or parsed.username or parsed.password:
+    if parsed.scheme != "https" or parsed.fragment or parsed.username or parsed.password:
+        return ""
+    if provenance == "youtube_tracker" or provenance.startswith("youtube_tracker:"):
+        youtube_watch = (
+            parsed.netloc.lower() == "www.youtube.com"
+            and parsed.path == "/watch"
+            and re.fullmatch(r"v=[A-Za-z0-9_-]{11}", parsed.query) is not None
+        )
+        youtube_short = (
+            parsed.netloc.lower() == "youtu.be"
+            and not parsed.query
+            and re.fullmatch(r"/[A-Za-z0-9_-]{11}/?", parsed.path) is not None
+        )
+        if (
+            (youtube_watch or youtube_short)
+            and content_kind in {"video_transcript", "transcript", "analysis"}
+            and scope in {"corrected_transcript", "video_transcript", "extracted_text"}
+        ):
+            return "youtube_creator"
+        return ""
+    if parsed.query:
         return ""
 
     if content_kind in {"community_signal", "analysis", "news", "earnings", "info", "breaking", "premarket",
@@ -575,7 +598,7 @@ def _article_is_eligible(article: dict) -> bool:
         return False
     provenance = str(article.get("provenance") or "").lower()
     # Provider-specific provenance must not fall through to editorial validation.
-    if provenance.split(":", 1)[0] in {"arca", "telegram", "fred"}:
+    if provenance.split(":", 1)[0] in {"arca", "telegram", "fred", "youtube_tracker"}:
         return bool(_full_body_source_class(article))
     if url:
         try:
@@ -719,8 +742,8 @@ def _distill_one_with_status(page: dict, llm_fn) -> tuple[dict | None, str, str]
         return None, "failed", "empty distillation payload"
     cited_classes = {_full_body_source_class(article) for i, article in enumerate(articles, 1) if i in citations}
     if cited_classes & PUBLIC_MESSAGE_CLASSES:
-        # 공개 채널 글을 인용한 페이지는 초안으로 남긴다. 커뮤니티 전달 글이 섞이면 신뢰도 상한이 더 낮다.
-        cap = 0.5 if "community" in cited_classes else 0.6
+        # 공개 채널 글·개인 방송 자막을 인용한 페이지는 초안으로 남긴다. 커뮤니티·유튜버 견해가 섞이면 신뢰도 상한이 더 낮다.
+        cap = 0.5 if cited_classes & {"community", "youtube_creator"} else 0.6
         payload["confidence"] = min(float(payload.get("confidence") or 0.0), cap)
         payload["status"] = "draft"
     # Generated evidence is not a user/assistant conversation.

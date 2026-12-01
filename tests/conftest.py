@@ -44,6 +44,8 @@ os.environ.setdefault("STOCK_REPORT_OHLC_CACHE_DIR", os.path.join(_TMPDIR, "ohlc
 # 격리돼도 첫 조회 시 legacy 파일에서 실제 배당 기록이 자동 마이그레이션돼
 # 스모크 테스트의 "레코드 1건" 가정이 실제 데이터 유무에 따라 깨졌음.
 os.environ.setdefault("STOCK_REPORT_DATA_DIR", os.path.join(_TMPDIR, "legacy-data"))
+# 유튜버 트래커 테스트가 라이브 ~/.hermes Google Drive 토큰에 접근하지 않도록 격리
+os.environ.setdefault("YOUTUBE_TRACKER_GDRIVE_TOKEN_PATH", os.path.join(_TMPDIR, "no-google-token.json"))
 
 
 @pytest.fixture
@@ -101,9 +103,11 @@ def wiki_fixture_clock(monkeypatch):
 def _isolate_agent_background_jobs(monkeypatch):
     """Keep deferred writes out of the next test's mocks and temporary store."""
     from agent_console import shared_memory, wiki
+    from scripts import run_public_wiki_rollout
 
     monkeypatch.setattr(shared_memory, "_schedule_context_memory_summary", lambda: None)
     monkeypatch.setattr(wiki, "_debounced_rebuild", lambda: None)
+    monkeypatch.setattr(run_public_wiki_rollout, "_sync_qmd_after_batch", lambda: None)
 
 
 @pytest.fixture(autouse=True)

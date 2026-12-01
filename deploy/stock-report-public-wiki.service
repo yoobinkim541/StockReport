@@ -13,7 +13,7 @@ Environment=WIKI_SOURCE_SCAN_DAYS=7
 Environment=WIKI_STRUCTURED_PROVIDERS=codex,hive,hermes
 Environment=WIKI_PROVIDER_TIMEOUT=240
 Environment=WIKI_STRUCTURED_DEADLINE=600
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/.hermes/node/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/projects/stock-report/.venv/bin/python -m scripts.run_public_wiki_rollout --apply --source-limit 8
 TimeoutStartSec=90min
 MemoryMax=3G

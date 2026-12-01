@@ -119,6 +119,7 @@
 
 ### 🔎 소스 수집 파이프라인
 `reports/source_pipeline.py`(그룹별 독립 수집 진입점) · `reports/source_collector.py`(개별 공급자) ·
+`reports/youtube_tracker.py`(구글 드라이브 주식 유튜버 트래커 연동) · `reports/broker_reports.py`(증권사 리포트 PDF) ·
 `reports/source_identity.py` · `reports/source_runs.py` · `reports/operational_events.py` ·
 `reports/prediction_markets.py`(Polymarket/Kalshi) · `deploy/polymarket_relay/`
 

@@ -172,6 +172,7 @@ SOURCE_CLASSIFICATION = {
     # 증권사가 운영하는 채널(source_publishers 의 sell_side)의 글과, 그 글에 걸린 공개 리포트 PDF
     "telegram_sell_side": {"family": "research", "kind": "broker_comment", "trust": "B", "horizon": "1w"},
     "broker_report": {"family": "research", "kind": "report", "trust": "B", "horizon": "1w"},
+    "youtube_tracker": {"family": "creator_video", "kind": "video_transcript", "trust": "C", "horizon": "1w"},
     "rss": {"family": "news", "kind": "headline", "trust": "B", "horizon": "1d"},
     "polymarket": {"family": "prediction_market", "kind": "prediction_market", "trust": "B", "horizon": "intraday"},
     "kalshi": {"family": "prediction_market", "kind": "prediction_market", "trust": "B", "horizon": "intraday"},
@@ -264,6 +265,8 @@ def _classify_event(event: dict) -> dict:
     kind = str(row.get("kind") or row.get("type") or profile["kind"] or "event").strip() or profile["kind"]
     if root in {"saveticker_report_pdf", "broker_report"}:
         kind = "report"
+    elif root == "youtube_tracker":
+        kind = "video_transcript"
     elif sell_side:
         kind = "broker_comment"
     elif root == "arca":
@@ -292,6 +295,8 @@ def _classify_event(event: dict) -> dict:
     if not topic:
         if sell_side or root == "broker_report":
             topic = "증권사 리서치"
+        elif root == "youtube_tracker":
+            topic = "유튜브 리서치"
         elif root.startswith("telegram"):
             topic = "텔레그램"
         elif root == "rss":
@@ -327,6 +332,8 @@ def _classify_event(event: dict) -> dict:
         wiki_eligible = True
     elif root == "fred":
         wiki_eligible = kind == "series_notes"
+    elif root == "youtube_tracker":
+        wiki_eligible = text_len >= 120
 
     trust = profile["trust"]
     confidence_map = {"A": 0.92, "B": 0.8, "C": 0.62, "D": 0.45}
@@ -445,6 +452,7 @@ def append_events(events: Iterable[dict], cache_dir: Path | str = DEFAULT_CACHE_
     with safe_io.file_write_lock(str(path)):
         seen: dict[str, tuple[str, str, str, str]] = {}
         full_body_hashes: dict[str, str] = {}
+        full_text_hashes: dict[str, str] = {}
         if path.exists():
             # Keep full identity dedupe while avoiding a whole-file Unicode
             # buffer plus a second collection of all decoded lines.
@@ -463,6 +471,8 @@ def append_events(events: Iterable[dict], cache_dir: Path | str = DEFAULT_CACHE_
                             if saved.get("fulltext_status") == "full":
                                 saved_body = str(saved.get("body_raw") or saved.get("body") or "")
                                 full_body_hashes[str(saved_id)] = hashlib.sha256(saved_body.encode()).hexdigest()
+                                if saved.get("text_sha256"):
+                                    full_text_hashes[str(saved_id)] = str(saved["text_sha256"])
                     except json.JSONDecodeError:
                         continue
 
@@ -508,11 +518,31 @@ def append_events(events: Iterable[dict], cache_dir: Path | str = DEFAULT_CACHE_
                         and row.get("text_complete") is True
                         and row.get("body_coverage") == "full"
                     )
-                    upgrade = ((row.get("transport") == "hermes_webhook" or native_telegram_full)
-                               and row.get("fulltext_status") == "full" and bool(body)
-                               and full_body_hashes.get(row_id) != body_hash)
+                    youtube_tracker_full = (
+                        row.get("transport") == "google_drive_youtube_tracker"
+                        and (str(row.get("source") or "") == "youtube_tracker"
+                             or str(row.get("source") or "").startswith("youtube_tracker:"))
+                        and row.get("extraction_scope") in {"corrected_transcript", "video_transcript"}
+                        and row.get("text_complete") is True
+                        and row.get("body_coverage") == "full"
+                    )
+                    upgrade = (
+                        (row.get("transport") == "hermes_webhook" or native_telegram_full)
+                        and row.get("fulltext_status") == "full" and bool(body)
+                        and full_body_hashes.get(row_id) != body_hash
+                    ) or (
+                        youtube_tracker_full
+                        and row.get("fulltext_status") == "full" and bool(body)
+                        and (
+                            full_body_hashes.get(row_id) != body_hash
+                            or (bool(row.get("text_sha256"))
+                                and full_text_hashes.get(row_id) != str(row.get("text_sha256")))
+                        )
+                    )
                     if upgrade:
                         full_body_hashes[row_id] = body_hash
+                        if row.get("text_sha256"):
+                            full_text_hashes[row_id] = str(row["text_sha256"])
                         rows.append(row)
                         stats["persisted"] += 1
                     else:
@@ -524,6 +554,8 @@ def append_events(events: Iterable[dict], cache_dir: Path | str = DEFAULT_CACHE_
             if row.get("fulltext_status") == "full":
                 body = str(row.get("body_raw") or row.get("body") or "")
                 full_body_hashes[row_id] = hashlib.sha256(body.encode()).hexdigest()
+                if row.get("text_sha256"):
+                    full_text_hashes[row_id] = str(row["text_sha256"])
             rows.append(row)
             stats["persisted"] += 1
 
@@ -1837,6 +1869,12 @@ def fetch_broker_report_events() -> list[dict]:
     return fetch()
 
 
+def fetch_youtube_tracker_events() -> list[dict]:
+    from reports.youtube_tracker import fetch_youtube_tracker_events as fetch
+
+    return fetch()
+
+
 def fetch_economic_calendar_events() -> list[dict]:
     from reports.operational_events import fetch_economic_calendar_events as fetch
 
@@ -1875,8 +1913,11 @@ def expected_sources() -> list[str]:
 
 def source_collection_mode(source: str, record: dict | None = None) -> str:
     """Separate passive ingress from a sender with an expected delivery cadence."""
-    if str(source).startswith("broker_report:"):
+    text = str(source or "")
+    if text.startswith("broker_report:"):
         return "on_demand"      # 리포트는 채널 글에 링크가 걸릴 때만 생긴다. 공백이 장애가 아니다.
+    if text == "youtube_tracker" or text.startswith("youtube_tracker:"):
+        return "on_demand"      # 유튜버 영상 업로드는 비정기적이므로 공백이 장애가 아니다.
     if source != "hermes_webhook":
         return "scheduled"
     mode = os.getenv("HERMES_SOURCE_COLLECTION_MODE")
@@ -1913,13 +1954,27 @@ def update_source_health(events: list[dict], cache_dir: Path | str = DEFAULT_CAC
                 health = json.loads(path.read_text(encoding="utf-8"))
             except Exception:
                 health = {}
+        attempted_set = set(attempted)
         for src in attempted:
             rec = health.get(src) or {}
             rec["collection_mode"] = source_collection_mode(src, rec)
-            n = int(counts.get(src, 0))
+            sub_keys = [key for key in counts if key != src and key.startswith(f"{src}:") and key not in attempted_set]
+            n = int(counts.get(src, 0)) + sum(int(counts.get(key, 0)) for key in sub_keys)
             stats = dict(stats_by_source.get(src) or stats_by_source.get(src.split(":", 1)[0]) or {})
             run_at = now.isoformat(timespec="seconds")
             append_stats = _LAST_APPEND_STATS.get(src)
+            if not (append_stats and append_stats.get("run_at") == run_at):
+                sub_appends = [
+                    row for key, row in _LAST_APPEND_STATS.items()
+                    if key.startswith(f"{src}:") and key not in attempted_set and row.get("run_at") == run_at
+                ]
+                if sub_appends:
+                    append_stats = {
+                        "run_at": run_at,
+                        "deduped": sum(int(r.get("deduped", 0) or 0) for r in sub_appends),
+                        "collisions": sum(int(r.get("collisions", 0) or 0) for r in sub_appends),
+                        "persist_success": all(bool(r.get("persist_success", True)) for r in sub_appends),
+                    }
             if append_stats and append_stats.get("run_at") == run_at:
                 for key in ("deduped", "collisions", "persist_success"):
                     if key not in stats and key in append_stats:

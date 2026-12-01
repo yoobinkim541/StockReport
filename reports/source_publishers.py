@@ -8,6 +8,7 @@ from __future__ import annotations
 
 ROLES: dict[str, str] = {
     "sell_side": "증권사 리서치",
+    "youtube_creator": "주식 유튜버·개인 방송",
     "community": "커뮤니티·전달 채널",
     "news": "언론",
     "official": "공식 통계·시장 데이터",
@@ -63,6 +64,11 @@ def publisher(source: object) -> dict[str, str]:
         return {"id": f"telegram:{rest.lower()}", "name": rest or "telegram", "role": "community"}
     if root == "rss":
         return {"id": f"rss:{rest.lower()}", "name": rest or "RSS", "role": "news"}
+    if root == "youtube_tracker":
+        channel = rest.strip()
+        if channel:
+            return {"id": f"youtube:{channel.lower()}", "name": channel, "role": "youtube_creator"}
+        return {"id": "youtube_tracker", "name": "주식 유튜버 트래커", "role": "youtube_creator"}
     name, role = _ROOTS.get(root, (text or "unknown", "other"))
     return {"id": name, "name": name, "role": role}
 

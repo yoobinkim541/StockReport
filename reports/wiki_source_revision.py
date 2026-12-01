@@ -104,8 +104,11 @@ def build_revision(event: dict, *, now: datetime, allow_chunking: bool = False) 
 
     provider = _provider(event.get("source"))
     manifest_provider = _provider(manifest.get("source"))
-    if not provider or not (provider == manifest_provider or
-                            provider.startswith("telegram:") and manifest_provider == "telegram"):
+    if not provider or not (
+        provider == manifest_provider
+        or provider.startswith("telegram:") and manifest_provider == "telegram"
+        or provider.startswith("youtube_tracker:") and manifest_provider == "youtube_tracker"
+    ):
         raise SourceGateError("provider_mismatch")
     url = _canonical_url(event.get("url"))
     if url != _canonical_url(manifest.get("source_url") or manifest.get("url")):
@@ -155,7 +158,14 @@ def build_revision(event: dict, *, now: datetime, allow_chunking: bool = False) 
 
     classification = event.get("classification")
     classified_kind = classification.get("kind") if isinstance(classification, dict) else None
-    default_kind = "community_signal" if provider.startswith("telegram:") and scope == "public_message" else "article"
+    if provider.startswith("telegram:") and scope == "public_message":
+        default_kind = "community_signal"
+    elif (provider == "youtube_tracker" or provider.startswith("youtube_tracker:")) and scope in {
+        "corrected_transcript", "video_transcript"
+    }:
+        default_kind = "video_transcript"
+    else:
+        default_kind = "article"
     content_kind = str(event.get("content_kind") or event.get("kind") or classified_kind or default_kind)
     parsed_url = urlsplit(url)
     if provider in {"saveticker", "saveticker_report_pdf"} and (

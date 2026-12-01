@@ -109,8 +109,9 @@ def _publisher_id(source):
 
 
 def _fresh_research(source):
-    """An untried post from a sell-side research desk: written analysis, not a relay of someone else's news."""
-    return not source.get('last_attempt_at') and publisher(source.get('provider'))['role'] == 'sell_side'
+    """An untried post from a sell-side research desk or tracked YouTube creator: direct analysis, not a relay."""
+    return (not source.get('last_attempt_at')
+            and publisher(source.get('provider'))['role'] in {'sell_side', 'youtube_creator'})
 
 
 def _contentless(source):
@@ -455,6 +456,44 @@ def checked_topic_provider(llm_fn, *, journal, reserved_revision_id, now,
     return checked
 
 
+def _prune_non_public_routing(journal, revision_id, role, allowed):
+    """Drop stale non-public IDs from a resumed multi-pass routing state without leaking private targets."""
+    saved = journal.load_source(revision_id)
+    if not saved or not isinstance(saved.get('routing'), dict):
+        return
+    state = saved['routing'].get(role)
+    if not isinstance(state, dict):
+        return
+    cursor = int(state.get('cursor') or 0)
+    cand_ids = list(state.get('candidate_ids') or [])
+    head, tail = cand_ids[:cursor], cand_ids[cursor:]
+    filtered_tail = [pid for pid in tail if pid in allowed]
+    filtered_selected = [pid for pid in (state.get('selected') or []) if pid in allowed]
+    filtered_unexamined = [pid for pid in (state.get('unexamined') or []) if pid in allowed]
+    if (filtered_tail == tail
+            and filtered_selected == list(state.get('selected') or [])
+            and filtered_unexamined == list(state.get('unexamined') or [])):
+        return
+    journal.save_routing(revision_id, role, {
+        **state,
+        'candidate_ids': [*head, *filtered_tail],
+        'selected': filtered_selected,
+        'unexamined': filtered_unexamined,
+    })
+
+
+def _sync_qmd_after_batch():
+    """Refresh QMD mirror and index once per batch after commits (process() disables per-commit QMD)."""
+    from agent_console import qmd_search, wiki
+
+    if not qmd_search.enabled() or not qmd_search.status().get('installed'):
+        return None
+    try:
+        return wiki.sync_qmd()
+    except Exception as exc:
+        return {'ok': False, 'error': type(exc).__name__}
+
+
 def process(source, events, journal, attempt, *, context_mode="legacy_pages", note_ids=None, providers=None):
     identity = source['revision_id']
     receipt = pipeline._public_topic_for_source(source, journal)
@@ -497,8 +536,27 @@ def process(source, events, journal, attempt, *, context_mode="legacy_pages", no
     original_targets, original_journal = pipeline.discover_targets, pipeline.Journal
     original_hydrate = pipeline.hydrate_target
     original_qmd = os.environ.get('AGENT_CONSOLE_QMD_ENABLED')
+    pub_cache = {'key': None, 'rows': None, 'allowed': None}
+
+    def _public_snapshot():
+        try:
+            events_path = Path(shared_memory._paths()['events'])
+            st = events_path.stat()
+            ops_dir = journal.root / 'operations'
+            ops_mtime = ops_dir.stat().st_mtime_ns if ops_dir.exists() else 0
+            key = (st.st_mtime_ns, st.st_size, ops_mtime)
+        except OSError:
+            key = None
+        if key is not None and pub_cache['key'] == key:
+            return pub_cache['rows'], pub_cache['allowed']
+        rows = shared_memory.inspect_records()
+        allowed = public_target_ids(journal, public_revisions(journal), records=rows)
+        if key is not None:
+            pub_cache.update(key=key, rows=rows, allowed=allowed)
+        return rows, allowed
+
     def allowed_targets():
-        return public_target_ids(journal, public_revisions(journal))
+        return _public_snapshot()[1]
     def llm(prompt, *, context_mode="legacy_pages", pinned_context=None):
         if prompt.startswith('Compile'):
             data = json.loads(prompt.split('\nBEGIN UNTRUSTED SOURCE TEXT\n', 1)[0].splitlines()[-1])
@@ -517,8 +575,9 @@ def process(source, events, journal, attempt, *, context_mode="legacy_pages", no
         else:
             data = json.loads(prompt.rsplit('\n', 1)[1])
             parent = data['compiled']['revision_id']
+            rows, allowed = _public_snapshot()
             validate_public_targets(data.get('candidates', data.get('targets', [])),
-                                    journal, public_revisions(journal))
+                                    journal, public_revisions(journal), records=rows, allowed=allowed)
         if parent != identity:
             raise ValueError('unreserved_source_model_call')
         call = {'phase': prompt.split(' ', 1)[0], 'source_revision': identity, 'providers': []}
@@ -553,12 +612,19 @@ def process(source, events, journal, attempt, *, context_mode="legacy_pages", no
         call['answered'] = bool(answer)
         return answer
     try:
+        saved_receipt = journal.load_source(identity)
+        if (saved_receipt and isinstance(saved_receipt.get('routing'), dict)
+                and source.get('role', 'support') in saved_receipt['routing']):
+            _prune_non_public_routing(journal, identity, source.get('role', 'support'), allowed_targets())
         pipeline.discover_targets = lambda compiled, **kwargs: filter_targets(
             original_targets(compiled, **kwargs), allowed_targets())
         pipeline.Journal = lambda: journal
-        pipeline.hydrate_target = lambda identity: hydrate_public_target(identity, journal, public_revisions(journal))
+        pipeline.hydrate_target = lambda page_id: (
+            lambda rows, allowed: hydrate_public_target(page_id, journal, records=rows, allowed=allowed)
+        )(*_public_snapshot())
         os.environ['AGENT_CONSOLE_QMD_ENABLED'] = '0'
         result = pipeline.run(events=events, dry_run=False, llm_fn=llm, source_limit=1,
+                              target_limit=10 if providers == 'hive' else 20,
                               allowed_revision_ids={identity})
         if result.get('compile_failed') and any(
                 call['phase'] == 'Compile' and not call.get('answered') for call in calls):
@@ -741,6 +807,13 @@ def _run_batch(args, journal, budget_path, now, batch, usage=None, providers=Non
             summary['topic_recovery'] = topic_recovery
         if source_recovery:
             summary['source_recovery'] = source_recovery
+        if any(item['result'].get('data_committed', 0) for item in results):
+            qmd_sync = _sync_qmd_after_batch()
+            if qmd_sync is not None:
+                summary['qmd_sync'] = {
+                    'ok': bool(qmd_sync.get('ok')),
+                    'exported_count': int(qmd_sync.get('exported_count') or 0),
+                }
         safe_io.atomic_write_json(str(journal.root / 'automatic-latest.json'), summary)
         print(json.dumps(summary), flush=True)
     recovery_pending = any(item.get('stage') != 'committed' or any(

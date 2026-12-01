@@ -2090,7 +2090,10 @@ def _try_codex_chat(prompt: str, runner=llm_cli.run_cli, max_timeout: int | None
             str(getattr(result, field, "") or "") for field in ("stdout", "stderr")
         ).lower()
         model_is_unsupported = any(
-            marker in failure_text for marker in ("not supported", "unsupported model", "unknown model")
+            marker in failure_text for marker in (
+                "not supported", "unsupported model", "unknown model",
+                "model_not_found", "not_in_accessible_catalog",
+            )
         )
         if getattr(result, "returncode", 1) != 0 and configured_model and model_is_unsupported:
             # A deployment may carry a model name from another Codex account.

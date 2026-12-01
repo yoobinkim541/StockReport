@@ -30,10 +30,23 @@ def is_public(source):
                              str(source.get('canonical_url', ''))) is not None)
 
 
+def is_youtube_tracker_source(source):
+    provider = str(source.get('provider', '')).lower()
+    root = provider.split(':', 1)[0]
+    return (root == 'youtube_tracker'
+            and source.get('scope') in {'corrected_transcript', 'video_transcript', 'extracted_text'}
+            and re.fullmatch(
+                r'https://(?:www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}|youtu\.be/[A-Za-z0-9_-]{11})',
+                str(source.get('canonical_url', '')),
+            ) is not None)
+
+
 def source_allowed(source):
     """Authorization policy after build_revision has verified the complete archive."""
     if is_public(source):
         return True
+    if is_youtube_tracker_source(source):
+        return os.getenv('YOUTUBE_TRACKER_WIKI_ENABLED', '1') != '0'
     if os.getenv('WIKI_SOURCE_PIPELINE_ENABLED', '0') != '1':
         return False
     provider, scope = str(source.get('provider', '')), source.get('scope')
@@ -42,7 +55,7 @@ def source_allowed(source):
                 and scope in {'authorized_article', 'rendered_article', 'article_fulltext',
                               'ocr_extracted_text'})
     return scope in {'article_fulltext', 'rendered_article', 'extracted_text', 'public_message',
-                     'ocr_extracted_text', 'series_notes'}
+                     'ocr_extracted_text', 'series_notes', 'corrected_transcript', 'video_transcript'}
 
 
 def select_sources(revisions):
@@ -62,13 +75,53 @@ def filter_targets(state, allowed):
 def _only_deletions(current, frozen):
     """``current`` is ``frozen`` with at most a tenth of its characters removed; nothing added or reordered."""
     current, frozen = current.strip(), frozen.strip()
-    if len(current) < len(frozen) * 0.9:
+    if len(current) < len(frozen) * 0.9 or len(current) > len(frozen):
         return False
     rest = iter(frozen)
     return all(char in rest for char in current)
 
 
-def _matches_receipt_page(identity, batch, rows):
+def _index_rows(rows):
+    """Index records by ID and parent/split relationship so fingerprint checks stay O(1) per page."""
+    by_id = {}
+    children_by_parent = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        rid = row.get('id')
+        if rid is not None:
+            by_id.setdefault(rid, []).append(row)
+        parent = row.get('parent_page_id')
+        if parent:
+            children_by_parent.setdefault(parent, []).append(row)
+        for tag in row.get('tags') or ():
+            if isinstance(tag, str) and tag.startswith('split_from:'):
+                children_by_parent.setdefault(tag[len('split_from:'):], []).append(row)
+    return by_id, children_by_parent
+
+
+def _subset_for_page(identity, by_id, children_by_parent):
+    subset = []
+    seen = set()
+
+    def add(row):
+        marker = id(row)
+        if marker not in seen:
+            seen.add(marker)
+            subset.append(row)
+
+    for row in by_id.get(identity, ()):
+        add(row)
+        for tag in row.get('tags') or ():
+            if isinstance(tag, str) and tag.startswith('split_into:'):
+                for child in by_id.get(tag[len('split_into:'):], ()):
+                    add(child)
+    for child in children_by_parent.get(identity, ()):
+        add(child)
+    return subset
+
+
+def _matches_receipt_page(identity, batch, rows, *, fingerprint_cache=None):
     """Maintenance may relink a page and delete a few characters of its body, nothing else.
 
     Rebuilding a record strips the body's blank edges, and the 2026-11-12 style pass removed commas and emoji
@@ -76,7 +129,13 @@ def _matches_receipt_page(identity, batch, rows):
     added or reordered character, or a changed field, still takes the page out of the public targets.
     """
     expected = batch['expected_after'][identity]
-    if wiki._source_fingerprint(identity, rows) == expected:
+    if fingerprint_cache is not None and identity in fingerprint_cache:
+        current_fp = fingerprint_cache[identity]
+    else:
+        current_fp = wiki._source_fingerprint(identity, rows)
+        if fingerprint_cache is not None:
+            fingerprint_cache[identity] = current_fp
+    if current_fp == expected:
         return True
     originals = {row['id']: row for row in batch['upserts']}
 
@@ -93,11 +152,12 @@ def _matches_receipt_page(identity, batch, rows):
     return wiki._source_fingerprint(identity, [committed(row) for row in rows]) == expected
 
 
-def _public_v3_target_ids(journal, allowed_revisions, rows):
+def _public_v3_target_ids(journal, allowed_revisions, rows, *, row_index=None, fingerprint_cache=None):
     from reports.wiki_source_notes import pin_source_note
     from reports.wiki_topic_snapshot_context import _same
     from reports.wiki_topic_transaction_v3 import topic_commit_record_v3
 
+    by_id, children_by_parent = row_index if row_index is not None else _index_rows(rows)
     allowed = set()
     for path in sorted((journal.root / 'topic-operations-v3').glob('*.json')):
         try:
@@ -111,7 +171,7 @@ def _public_v3_target_ids(journal, allowed_revisions, rows):
                     or revisions != set(batch['source_inputs'])):
                 continue
             witness = topic_commit_record_v3(batch)
-            if not _same([row for row in rows if row['id'] == witness['id']], [witness]):
+            if not _same(by_id.get(witness['id'], []), [witness]):
                 continue
             now = datetime.now(timezone.utc)
             for entry in entries:
@@ -128,7 +188,7 @@ def _public_v3_target_ids(journal, allowed_revisions, rows):
                         or any(f'split_from:{root}' in row.get('tags', []) for root in roots)}
             batch_allowed = set()
             for identity in [*sorted(roots), *sorted(children - roots)]:
-                matches = [row for row in rows if row['id'] == identity]
+                matches = by_id.get(identity, [])
                 if len(matches) != 1:
                     continue
                 row = matches[0]
@@ -140,7 +200,8 @@ def _public_v3_target_ids(journal, allowed_revisions, rows):
                         originals[identity].get('parent_page_id') == root
                         or f'split_from:{root}' in originals[identity].get('tags', [])) for root in roots):
                     continue
-                if _matches_receipt_page(identity, batch, rows):
+                subset = _subset_for_page(identity, by_id, children_by_parent)
+                if _matches_receipt_page(identity, batch, subset, fingerprint_cache=fingerprint_cache):
                     batch_allowed.add(identity)
             allowed.update(batch_allowed)
         except (ValueError, KeyError, TypeError, OSError, UnicodeError):
@@ -148,13 +209,42 @@ def _public_v3_target_ids(journal, allowed_revisions, rows):
     return allowed
 
 
+_OP_RECEIPT_CACHE: dict[tuple[str, int, int], dict | None] = {}
+_OP_RECEIPT_CACHE_MAX = 8192
+
+
+def _read_cached_operation(journal, path):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key in _OP_RECEIPT_CACHE:
+        return _OP_RECEIPT_CACHE[key]
+    receipt = journal._read(path)
+    if len(_OP_RECEIPT_CACHE) >= _OP_RECEIPT_CACHE_MAX:
+        _OP_RECEIPT_CACHE.clear()
+    _OP_RECEIPT_CACHE[key] = receipt
+    return receipt
+
+
+def _operation_mtime(path):
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
 def public_target_ids(journal, allowed_revisions=None, *, records=None):
     allowed_revisions = set(APPROVED_REVISIONS) if allowed_revisions is None else set(allowed_revisions)
     allowed = set()
     rows = shared_memory.inspect_records() if records is None else records
-    for path in (journal.root / 'operations').glob('*.json'):
+    row_index = _index_rows(rows)
+    by_id, children_by_parent = row_index
+    fingerprint_cache = {}
+    for path in sorted((journal.root / 'operations').glob('*.json'), key=_operation_mtime, reverse=True):
         try:
-            receipt = journal._read(path)
+            receipt = _read_cached_operation(journal, path)
             if (not receipt or type(receipt.get('schema_version')) is not int
                     or receipt['schema_version'] != 1):
                 continue
@@ -165,7 +255,10 @@ def public_target_ids(journal, allowed_revisions=None, *, records=None):
             if receipt['stage'] != 'committed' or receipt['revision_id'] not in allowed_revisions:
                 continue
             for identity in batch['target_ids']:
-                if _matches_receipt_page(identity, batch, rows):
+                if identity in allowed:
+                    continue
+                subset = _subset_for_page(identity, by_id, children_by_parent)
+                if _matches_receipt_page(identity, batch, subset, fingerprint_cache=fingerprint_cache):
                     allowed.add(identity)
         except (ValueError, KeyError, TypeError, OSError, UnicodeError):
             continue
@@ -196,20 +289,26 @@ def public_target_ids(journal, allowed_revisions=None, *, records=None):
                         or source_receipt['compile_sha256'] != expected['compile_sha256']):
                     raise ValueError('public_topic_source_changed')
             witness = _commit_record(batch)
-            if wiki._source_fingerprint(witness['id'], rows) != wiki._source_fingerprint(witness['id'], [witness]):
+            witness_subset = _subset_for_page(witness['id'], by_id, children_by_parent)
+            if wiki._source_fingerprint(witness['id'], witness_subset) != wiki._source_fingerprint(witness['id'], [witness]):
                 continue
             for identity in batch['target_ids']:
-                if _matches_receipt_page(identity, batch, rows):
+                if identity in allowed:
+                    continue
+                subset = _subset_for_page(identity, by_id, children_by_parent)
+                if _matches_receipt_page(identity, batch, subset, fingerprint_cache=fingerprint_cache):
                     allowed.add(identity)
         except (ValueError, KeyError, TypeError, OSError, UnicodeError):
             continue
-    allowed.update(_public_v3_target_ids(journal, allowed_revisions, rows))
+    allowed.update(_public_v3_target_ids(journal, allowed_revisions, rows,
+                                         row_index=row_index, fingerprint_cache=fingerprint_cache))
     return allowed
 
 
-def validate_public_targets(targets, journal, allowed_revisions=None):
-    rows = shared_memory.inspect_records()
-    allowed = public_target_ids(journal, allowed_revisions, records=rows)
+def validate_public_targets(targets, journal, allowed_revisions=None, *, records=None, allowed=None):
+    rows = shared_memory.inspect_records() if records is None else records
+    allowed = public_target_ids(journal, allowed_revisions, records=rows) if allowed is None else allowed
+    by_id, children_by_parent = _index_rows(rows)
     def matches(supplied, current):
         if isinstance(supplied, dict):
             return isinstance(current, dict) and all(
@@ -221,7 +320,8 @@ def validate_public_targets(targets, journal, allowed_revisions=None):
     for target in targets:
         if target['page_id'] not in allowed:
             raise ValueError('public_target_changed')
-        current = wiki.semantic_snapshot(target['page_id'], records=rows)
+        subset = _subset_for_page(target['page_id'], by_id, children_by_parent)
+        current = wiki.semantic_snapshot(target['page_id'], records=subset)
         current.update(title=current['page']['title'], summary=current['page'].get('summary', ''))
         # 'ref' is the router's short label for the candidate, not page content.
         supplied = {key: value for key, value in target.items() if key != 'ref'}
@@ -229,10 +329,14 @@ def validate_public_targets(targets, journal, allowed_revisions=None):
             raise ValueError('public_target_changed')
 
 
-def hydrate_public_target(identity, journal, allowed_revisions=None):
-    snapshot = wiki.semantic_snapshot(identity)
+def hydrate_public_target(identity, journal, allowed_revisions=None, *, records=None, allowed=None):
+    if records is not None:
+        by_id, children_by_parent = _index_rows(records)
+        snapshot = wiki.semantic_snapshot(identity, records=_subset_for_page(identity, by_id, children_by_parent))
+    else:
+        snapshot = wiki.semantic_snapshot(identity)
     validate_public_targets([{'page_id': identity, 'revision_hash': snapshot['revision_hash']}],
-                            journal, allowed_revisions)
+                            journal, allowed_revisions, records=records, allowed=allowed)
     return snapshot
 
 

@@ -738,3 +738,62 @@ def test_apply_retries_failed_effects_of_operations_from_other_revisions(tmp_pat
     monkeypatch.setattr(runner.pipeline, 'recover_operation',
                         lambda receipt, *, journal: recover(receipt, journal=journal, artifacts='failed'))
     assert runner.main() == 2
+
+
+def test_prune_non_public_routing_clears_stale_targets_from_resumed_state(tmp_path):
+    from reports.wiki_source_journal import Journal
+
+    runner = module()
+    journal = Journal(tmp_path)
+    rev = 'a' * 64
+    source = {'revision_id': rev, 'provider': 'telegram:public_channel',
+              'scope': 'public_message', 'canonical_url': 'https://t.me/public_channel/1',
+              'raw_sha256': '1' * 64, 'text_sha256': '2' * 64, 'role': 'support',
+              'observed_evidence_ids': ['e1']}
+    journal.record_attempt(source, state='pending')
+    journal.save_compilation(source, {
+        'revision_id': rev, 'body': 'Synthesized body [S1].',
+        'claims': [{'claim_id': 'c1', 'source_revision_id': rev, 'text': 'Claim',
+                    'as_of': '2026-10-16', 'scope': 'market', 'anchor': None,
+                    'competing_claim_ids': [], 'knowledge_state': 'draft'}],
+        'terms': ['market'], 'limitations': [], 'skip_reason': None,
+    })
+    journal.save_routing(rev, 'support', {
+        'surface': 'market',
+        'candidate_ids': ['done-1', 'keep-2', 'stale-3'],
+        'cursor': 1,
+        'examined': ['done-1'],
+        'selected': ['done-1', 'stale-sel'],
+        'rejected': {},
+        'new_page_specs': [],
+        'unexamined': ['keep-2', 'stale-3'],
+        'integrated': False,
+    })
+
+    runner._prune_non_public_routing(journal, rev, 'support', {'done-1', 'keep-2'})
+    saved = journal.load_source(rev)['routing']['support']
+    assert saved['candidate_ids'] == ['done-1', 'keep-2']
+    assert saved['selected'] == ['done-1']
+    assert saved['unexamined'] == ['keep-2']
+    assert saved['cursor'] == 1
+
+
+@pytest.mark.parametrize('providers, expected_limit', [(None, 20), ('hive', 10)])
+def test_process_scales_target_limit_for_hive_only_fallback(tmp_path, monkeypatch, providers, expected_limit):
+    from reports.wiki_source_journal import Journal
+
+    runner = module()
+    journal = Journal(tmp_path)
+    source = {'revision_id': 'a' * 64, 'role': 'support', 'provider': 'telegram:public_channel',
+              'scope': 'public_message', 'canonical_url': 'https://t.me/public_channel/1'}
+    monkeypatch.delenv('AGENT_CONSOLE_PUBLIC_TOPIC_BOOTSTRAP_ENABLED', raising=False)
+    monkeypatch.setattr(runner.pipeline, '_pending_source', lambda *a: False)
+    seen = {}
+
+    def fake_run(**kwargs):
+        seen.update(kwargs)
+        return {'data_committed': 1}
+
+    monkeypatch.setattr(runner.pipeline, 'run', fake_run)
+    runner.process(source, [], journal, {'id': 'one', 'revision_id': source['revision_id']}, providers=providers)
+    assert seen['target_limit'] == expected_limit

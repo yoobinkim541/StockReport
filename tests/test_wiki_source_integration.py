@@ -343,3 +343,99 @@ def test_topic_identity_survives_revision_and_title_case_changes():
     assert first["page_id"] == later["page_id"]
     other = module()._new_spec({**spec, "title": "NVIDIA demand"}, REV, "market")
     assert other["page_id"] != first["page_id"]
+
+
+def test_route_pass_accepts_omitted_empty_new_page_specs_but_still_rejects_extra_keys(monkeypatch):
+    install(monkeypatch, [record("entity"), record("topic")])
+    state = module().discover_targets(compiled(), surface="market")
+    result = module().route_pass(compiled(), state, llm_fn=lambda _: json.dumps({
+        "selected": ["c1"], "rejected": {"c2": "Different scope"}}))
+    assert result["selected"] == ["entity"]
+    assert result["rejected"] == {"topic": "Different scope"}
+    assert result["new_page_specs"] == []
+    with pytest.raises(ValueError, match="routing_fields_invalid"):
+        module().route_pass(compiled(), state, llm_fn=lambda _: json.dumps({
+            "selected": ["c1"], "rejected": {"c2": "Different scope"}, "extra": True}))
+
+
+def test_propose_integration_child_projection_matches_validate_public_targets(monkeypatch):
+    """Split child pages with empty source_knowledge must not synthesize keys that fail validate_public_targets."""
+    from scripts import run_public_wiki_pilot as pilot
+
+    rows = [
+        record("parent", body="Overview", source_knowledge={"claims": [], "limitations": [], "relations": []}),
+        record("prov-child-1", title="Capacity [0001]", body="Child provenance body",
+               parent_page_id="parent", source_knowledge={}),
+    ]
+    install(monkeypatch, rows)
+    monkeypatch.setattr(pilot.shared_memory, "inspect_records", lambda: rows)
+    monkeypatch.setattr(pilot, "public_target_ids", lambda *args, **kwargs: {"parent", "prov-child-1"})
+    snap = wiki.semantic_snapshot("parent", records=rows)
+    seen_targets = []
+
+    def model(prompt):
+        data = json.loads(prompt.rsplit("\n", 1)[1])
+        seen_targets.extend(data["targets"])
+        pilot.validate_public_targets(data["targets"], object())
+        return json.dumps({"targets": [{"page_id": "parent", "before_hash": snap["revision_hash"],
+                                        "additions": [], "relations": []}]})
+
+    module().propose_integration(compiled(), source(), [snap], new_page_specs=[], llm_fn=model)
+    assert len(seen_targets) == 1
+    assert seen_targets[0]["children"][0]["source_knowledge"] == {}
+
+
+def test_validate_integration_hydrates_omitted_spec_metadata_but_rejects_mismatch_or_extra_fields():
+    spec = module()._new_spec(
+        {"title": "Demand outlook", "kind": "concept", "surface": "market", "purpose": "Track demand"},
+        REV, "market",
+    )
+    omitted_meta_payload = {"targets": [{
+        "page_id": spec["page_id"],
+        "before_hash": None,
+        "additions": [{"claim_ids": ["new-claim"], "as_of": "2026-10-09", "scope": "capacity",
+                       "body": "Capacity rose [S1]."}],
+        "relations": [],
+    }]}
+    validated = module().validate_integration(
+        omitted_meta_payload, compiled(), source(), targets=[], new_page_specs=[spec],
+    )
+    assert validated["targets"][0]["title"] == spec["title"]
+    assert validated["targets"][0]["purpose"] == spec["purpose"]
+
+    mismatch_payload = {"targets": [{**omitted_meta_payload["targets"][0], "title": "Altered title"}]}
+    with pytest.raises(ValueError, match="new_page_spec_invalid"):
+        module().validate_integration(mismatch_payload, compiled(), source(), targets=[], new_page_specs=[spec])
+
+    extra_payload = {"targets": [{**omitted_meta_payload["targets"][0], "status": "stable"}]}
+    with pytest.raises(ValueError, match="proposal_target_fields_invalid"):
+        module().validate_integration(extra_payload, compiled(), source(), targets=[], new_page_specs=[spec])
+
+
+def test_propose_integration_includes_new_page_schema_and_compiled_claim_warning(monkeypatch):
+    install(monkeypatch, [record("entity")])
+    snap = module().hydrate_target("entity")
+    spec = module()._new_spec(
+        {"title": "Demand outlook", "kind": "concept", "surface": "market", "purpose": "Track demand"},
+        REV, "market",
+    )
+    prompts = []
+
+    def model(prompt):
+        prompts.append(prompt)
+        return json.dumps({"targets": [
+            {"page_id": "entity", "before_hash": snap["revision_hash"], "additions": [], "relations": []},
+            {"page_id": spec["page_id"], "before_hash": None,
+             "additions": [{"claim_ids": ["new-claim"], "as_of": "2026-10-09", "scope": "capacity",
+                            "body": "Capacity rose [S1]."}],
+             "relations": []},
+        ]})
+
+    result = module().propose_integration(compiled(), source(), [snap], new_page_specs=[spec], llm_fn=model)
+    assert len(prompts) == 1
+    assert "NEVER put old claim_ids from targets[].claims into additions" in prompts[0]
+    schema_block = prompts[0].split("OUTPUT_SCHEMA\n", 1)[1].split("\nEND_OUTPUT_SCHEMA", 1)[0]
+    schema = json.loads(schema_block)
+    assert len(schema["targets"]) == 2
+    assert schema["targets"][1]["before_hash"] is None
+    assert result["targets"][0]["title"] == "Demand outlook"

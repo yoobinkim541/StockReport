@@ -45,3 +45,8 @@ def test_pilot_success_requires_actual_draft_pages_and_complete_repeat_effects()
     for field in ('effects_pending', 'stale_base'):
         assert not module().verify_repeat({**repeat, field: 1}, [{'status': 'draft'}], states)
     assert not module().verify_repeat(repeat, [None], states)
+
+
+def test_only_deletions_short_circuits_when_body_grew():
+    assert not module()._only_deletions('abcdef', 'abc')
+    assert module()._only_deletions('abcdefghij', 'abcdefghijk')
