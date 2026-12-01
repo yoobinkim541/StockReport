@@ -144,15 +144,14 @@ with st.sidebar:
         for _k in ("scr_done", "bt_done"):
             st.session_state.pop(_k, None)
         st.rerun()
-    _lc, _tc = st.columns([1, 1.1], vertical_alignment="center")
-    _lc.caption(f"{datetime.now().strftime('%m/%d %H:%M')} 기준 · 캐시 15~60분")
+    st.caption(f"{datetime.now().strftime('%m/%d %H:%M')} 기준 · 캐시 15~60분")
     # 라이트/다크 테마 토글 — 위젯 값은 on_change 로 tn_light 에 옮긴다(다음 런 최상단 inject·쿠키가 읽음).
     def _sync_theme():
         st.session_state["tn_light"] = bool(st.session_state["_tn_light_toggle"])
 
-    _tc.toggle("라이트 모드",
-               value=st.session_state["tn_light"], key="_tn_light_toggle", on_change=_sync_theme,
-               help="라이트/다크 모드 전환 (선택은 이 브라우저에 기억)")
+    st.toggle("라이트 모드",
+              value=st.session_state["tn_light"], key="_tn_light_toggle", on_change=_sync_theme,
+              help="라이트/다크 모드 전환 (선택은 이 브라우저에 기억)")
 
     # 보유 워치 — 미국북·국내북 평가액·수익률. 국내 코드는 클릭 가능한 .KS/.KQ.
     try:
