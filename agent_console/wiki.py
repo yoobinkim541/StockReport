@@ -88,20 +88,32 @@ def _cached(key_prefix: str, ttl: float = _CACHE_TTL, sig_fn: Callable[[], str] 
 
     args/kwargs가 리스트·딕셔너리(예: lint_pages의 pages 인자)를 포함할 수 있어
     hash()가 아니라 repr() 로 키를 만든다 — hash(list)는 TypeError를 낸다.
+    호출부가 결과를 고쳐도 캐시가 오염되지 않게 사본을 돌려준다. 페이지 5천여 개 스냅샷은
+    사본 한 번이 수 초라, 읽기만 하는 내부 순회는 `_read_only` 로 사본 없이 읽는다.
     """
     def decorator(func):
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
+        def shared(*args, **kwargs):
             k = f"{key_prefix}:{sig_fn()}:{args!r}:{sorted(kwargs.items())!r}"
             now = time.monotonic()
             cached = _CACHE.get(k)
             if cached and (now - cached[0]) < ttl:
-                return deepcopy(cached[1])
+                return cached[1]
             r = func(*args, **kwargs)
-            _CACHE[k] = (now, deepcopy(r))
-            return deepcopy(r)
+            _CACHE[k] = (now, r)
+            return r
+
+        @functools.wraps(func)
+        def wrapper(*args, **kwargs):
+            return deepcopy(shared(*args, **kwargs))
+        wrapper.shared = shared
         return wrapper
     return decorator
+
+
+def _read_only(fn: Callable, *args, **kwargs):
+    """`_cached` 함수의 캐시 객체를 사본 없이 돌려준다 — 결과를 바꾸면 캐시가 오염된다.
+    캐시가 없는 함수(테스트 대역 등)는 그대로 부른다."""
+    return getattr(fn, "shared", fn)(*args, **kwargs)
 
 
 _REBUILD_TIMER: threading.Timer | None = None
@@ -758,15 +770,15 @@ def _raw_wiki_record(page_id: str) -> dict | None:
     page_id = _clean(page_id, 80)
     if not page_id:
         return None
-    for row in _wiki_records():
+    for row in _read_only(_wiki_records):
         if row.get("id") == page_id:
-            return row
+            return deepcopy(row)
     return None
 
 
 @_cached("all_wiki_pages")
 def _all_wiki_pages() -> list[dict]:
-    records = _wiki_records()
+    records = _read_only(_wiki_records)
     token = _USAGE_BATCH_CTX.set(wiki_usage_store.get_all_usage())
     try:
         pages = [_record_to_page(row) for row in records]
@@ -1198,10 +1210,10 @@ def get_page(page_id: str) -> dict | None:
     page_id = _clean(page_id, 80)
     if not page_id:
         return None
-    records = _wiki_records()
+    records = _read_only(_wiki_records)
     for row in records:
         if row.get("id") == page_id:
-            page = _record_to_page(row)
+            page = _record_to_page(deepcopy(row))
             return _apply_backlinks([page], records)[0]
     return None
 
@@ -1516,7 +1528,7 @@ def for_report_targets(
 
 @_cached("stats")
 def stats() -> dict:
-    pages = _all_wiki_pages()
+    pages = _read_only(_all_wiki_pages)
     status_counts = Counter()
     kind_counts = Counter()
     surface_counts = Counter()
@@ -2159,7 +2171,7 @@ def split_child_ids(page: dict | None) -> list[str]:
             ids.append(child_id)
     parent_id = _clean(page.get("id") or "", 80)
     if parent_id:
-        for child in _all_wiki_pages():
+        for child in _read_only(_all_wiki_pages):
             child_id = _clean(child.get("id") or "", 80)
             if child.get("parent_page_id") == parent_id and child.get("status") != "archived" and child_id and child_id not in ids:
                 ids.append(child_id)
@@ -2176,7 +2188,7 @@ def split_children_for_page(page: dict | None) -> list[dict]:
 
 
 def _page_exists(page_id: str) -> bool:
-    for row in _wiki_records():
+    for row in _read_only(_wiki_records):
         if row.get("id") == page_id:
             return True
     return False
