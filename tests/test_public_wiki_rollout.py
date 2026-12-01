@@ -811,3 +811,4 @@ def test_process_scales_target_limit_for_hive_only_fallback(tmp_path, monkeypatc
     monkeypatch.setattr(runner.pipeline, 'run', fake_run)
     runner.process(source, [], journal, {'id': 'one', 'revision_id': source['revision_id']}, providers=providers)
     assert seen['target_limit'] == expected_limit
+    assert seen['route_passes'] == runner.ROUTE_PASSES

@@ -360,6 +360,17 @@ def test_target_cursor_progresses_across_passes_without_repeating_prose(pipeline
         assert wiki.semantic_snapshot(page_id)["body"].count("Added capacity") == 1
 
 
+def test_route_passes_finish_every_candidate_in_one_attempt(pipeline_env):
+    wiki.upsert_page({"id": "topic", "title": "Capacity planning", "body": "Prior planning caveat.",
+                      "kind": "concept", "surface": "market"})
+    result = module().run(events=[{}], dry_run=False, llm_fn=pipeline_env["llm"], target_limit=1,
+                          route_passes=2, now=NOW)
+    assert result["routing_pending"] == 0 and result["data_committed"] == 2
+    assert pipeline_env["calls"].count("compile") == 1
+    for page_id in ("entity", "topic"):
+        assert wiki.semantic_snapshot(page_id)["body"].count("Added capacity") == 1
+
+
 def test_routed_new_concept_redelivery_does_not_duplicate_prose(pipeline_env):
     original = pipeline_env["llm"]
     def llm(prompt):

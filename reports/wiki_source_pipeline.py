@@ -96,7 +96,7 @@ def run_public_topic(source: dict, *, journal: Journal, llm_fn,
         return {"enabled": True, **_recover_public_topic(receipt, journal=journal, now=now)}
     if snapshot and (type(note_ids) is not list or any(type(item) is not str for item in note_ids)):
         raise ValueError("snapshot_note_ids_invalid")
-    verified, compiled, _ = _verified_source(journal, reserved_revision_id, now)
+    verified, compiled, source_receipt = _verified_source(journal, reserved_revision_id, now)
     verified["role"] = source["role"]
     rows = shared_memory.inspect_records()
     if snapshot:
@@ -125,8 +125,10 @@ def run_public_topic(source: dict, *, journal: Journal, llm_fn,
             llm_fn=checked, journal=journal, records=rows, now=now)
         prepare_topic_batch, recover_topic_operation = prepare_topic_batch_v3, recover_topic_operation_v3
     else:
+        # Pages this source's routing rejected leave first if the envelope runs over budget.
         proposal = propose_topic_integration(compiled, verified, context, targets,
-            llm_fn=llm_fn, journal=journal, records=rows, now=now)
+            llm_fn=llm_fn, journal=journal, records=rows, now=now,
+            expendable=set(source_receipt["routing"].get(source["role"], {}).get("rejected", {})))
     if proposal["refusal"]:
         return {"enabled": True, "stage": "refused"}
     batch = prepare_topic_batch(proposal, journal=journal, records=rows, now=now)
@@ -334,9 +336,9 @@ def integration_failure_code(error: Exception) -> str:
 
 
 def run(*, events: list[dict] | None = None, dry_run: bool = True, llm_fn: Callable | None = None,
-        source_limit: int = 5, target_limit: int = 20, now: datetime | None = None,
+        source_limit: int = 5, target_limit: int = 20, route_passes: int = 1, now: datetime | None = None,
         allowed_revision_ids: set[str] | None = None) -> dict:
-    if not 1 <= source_limit <= 100 or not 1 <= target_limit <= 20:
+    if not 1 <= source_limit <= 100 or not 1 <= target_limit <= 20 or not 1 <= route_passes <= 50:
         raise ValueError("worker_limit_invalid")
     if not dry_run and llm_fn is None:
         if not _mode_enabled():
@@ -408,12 +410,19 @@ def run(*, events: list[dict] | None = None, dry_run: bool = True, llm_fn: Calla
                     continue
             state = receipt["routing"].get(source["role"]) or discover_targets(compiled, surface="market")
             try:
-                if state["unexamined"] or not state.get("examined") and not state.get("integrated"):
-                    state = route_pass(compiled, state, llm_fn=llm_fn, limit=target_limit)
-                    journal.save_routing(source["revision_id"], source["role"], state)
-                batch = _build_batch(source, compiled, state, llm_fn)
-                operation = journal.prepare(batch)
-                recovered.append(_recover_locked(operation, journal))
+                # Each pass commits its own batch, exactly as one attempt per pass did, so a batch never holds
+                # more targets than one pass selects; only the wait between passes goes away.
+                for completed in range(1, route_passes + 1):
+                    if state["unexamined"] or not state.get("examined") and not state.get("integrated"):
+                        state = route_pass(compiled, state, llm_fn=llm_fn, limit=target_limit)
+                        journal.save_routing(source["revision_id"], source["role"], state)
+                    batch = _build_batch(source, compiled, state, llm_fn)
+                    operation = journal.prepare(batch)
+                    recovered.append(_recover_locked(operation, journal))
+                    if (not state["unexamined"] or completed == route_passes
+                            or recovered[-1]["stage"] != "committed"):
+                        break
+                    state = journal.load_source(source["revision_id"])["routing"][source["role"]]
                 if state["unexamined"]:
                     result["routing_pending"] += 1
             except Exception as exc:

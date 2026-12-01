@@ -30,6 +30,10 @@ COMPILE_PROVIDER_TIMEOUT = 90
 # to five hours. Background work steps aside before that: at 70 % of a short window, 90 % of the weekly one.
 BUSY_PERCENT, BUSY_PERCENT_WEEKLY = 70, 90
 RETRY_AFTER = timedelta(hours=6)   # a post that failed is not tried again sooner
+# One attempt runs up to this many routing passes. A pass took 2.6 s at the median on Hive (2026-12-01), but one pass
+# per attempt left half of the 519 unfinished sources needing 4+ attempts six hours apart (37 candidates left at the
+# median, 104 at the 90th percentile). Ten passes cover 100 candidates on Hive and 200 on Codex.
+ROUTE_PASSES = 10
 MIN_TEXT_CHARS = 20   # below this a post is a bare link, an image caption or a price tick
 _URL = re.compile(r'https?://\S+|www\.\S+')
 BACKUP_RETENTION = 30   # events.jsonl 백업 보존 개수 (매 apply run마다 ~20MB 생성)
@@ -643,7 +647,7 @@ def process(source, events, journal, attempt, *, context_mode="legacy_pages", no
         )(*_public_snapshot())
         os.environ['AGENT_CONSOLE_QMD_ENABLED'] = '0'
         result = pipeline.run(events=events, dry_run=False, llm_fn=llm, source_limit=1,
-                              target_limit=10 if providers == 'hive' else 20,
+                              target_limit=10 if providers == 'hive' else 20, route_passes=ROUTE_PASSES,
                               allowed_revision_ids={identity})
         if result.get('compile_failed') and any(
                 call['phase'] == 'Compile' and not call.get('answered') for call in calls):
