@@ -96,9 +96,37 @@ def investor_flow_features(code: str) -> dict:
     return out
 
 
-def kospi200_members() -> list[str]:
-    """현재 KOSPI200 구성 종목코드(6자리). EUC-KR 페이지 1~20 순회. 실패 시 [].
+def _parse_kospi200_page(raw: bytes) -> list[str]:
+    """Extract 6-digit KRX stock codes from Naver mobile JSON API or legacy EUC-KR HTML."""
+    if not raw:
+        return []
+    stripped = raw.lstrip()
+    if stripped.startswith((b"[", b"{")):
+        try:
+            payload = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            payload = None
+        if payload is not None:
+            rows = payload if isinstance(payload, list) else (
+                payload.get("stocks") or payload.get("items") or payload.get("result") or []
+            )
+            found = []
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict):
+                    continue
+                code = str(row.get("itemCode") or row.get("reutersCode") or row.get("code") or "").strip()
+                if re.fullmatch(r"\d{6}", code):
+                    found.append(code)
+            return found
+    html = raw.decode("euc-kr", errors="replace")
+    return re.findall(r"code=(\d{6})", html)
 
+
+def kospi200_members() -> list[str]:
+    """현재 KOSPI200 구성 종목코드(6자리). Naver 모바일 JSON API 순회 (페이지당 20건). 실패 시 [].
+
+    기존 `finance.naver.com/sise/entryJongmok.naver` 는 2026-11 HTTP 410 Gone 으로 폐지돼
+    `m.stock.naver.com/api/index/KPI200/enrollStocks` JSON 엔드포인트로 전환했다.
     한 페이지의 예외/빈 응답(네트워크 글리치)을 목록 끝으로 오판하면 이후 페이지
     종목이 통째로 누락된다 — 페이지별로 실패를 흡수하고, 2연속 빈 페이지일 때만
     진짜 끝으로 보고 종료한다.
@@ -107,8 +135,8 @@ def kospi200_members() -> list[str]:
     consecutive_empty = 0
     for page in range(1, 21):
         try:
-            html = _get(f"https://finance.naver.com/sise/entryJongmok.naver?type=KPI200&page={page}").decode("euc-kr", errors="replace")
-            found = re.findall(r"code=(\d{6})", html)
+            raw = _get(f"https://m.stock.naver.com/api/index/KPI200/enrollStocks?pageSize=20&page={page}")
+            found = _parse_kospi200_page(raw)
         except Exception as e:
             logger.warning("naver KOSPI200 page=%d 실패: %s", page, e)
             found = []

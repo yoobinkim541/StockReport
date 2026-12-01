@@ -118,3 +118,22 @@ def test_fetch_qqq_old_is_stale(monkeypatch):
     d = b.fetch_qqq_data()
     assert d and d["stale"] is True
     assert d["data_age_days"] >= 9
+
+
+def test_safe_unpickle_evicts_corrupt_owned_file_only_when_opted_in(tmp_path):
+    from ml._safe_cache import safe_unpickle
+
+    bad = tmp_path / "price_TQQQ_10d.pkl"
+    bad.write_bytes(b"not-a-valid-pickle")
+    assert safe_unpickle(bad) is None
+    assert bad.exists()
+
+    assert safe_unpickle(bad, evict_on_corrupt=True) is None
+    assert not bad.exists()
+
+    target = tmp_path / "real.pkl"
+    target.write_bytes(b"not-a-valid-pickle")
+    link = tmp_path / "sym.pkl"
+    link.symlink_to(target)
+    assert safe_unpickle(link, evict_on_corrupt=True) is None
+    assert link.is_symlink() and target.exists()

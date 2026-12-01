@@ -88,6 +88,27 @@ def test_kospi200_members_survives_single_page_fetch_exception(monkeypatch):
     assert nk.kospi200_members() == ["000660", "005930"]
 
 
+def test_kospi200_members_parses_mobile_json_api(monkeypatch):
+    import json
+    from providers import naver_kr as nk
+
+    def fake_get(url):
+        assert "m.stock.naver.com/api/index/KPI200/enrollStocks" in url
+        if "page=1" in url:
+            return json.dumps([
+                {"itemCode": "005930", "stockName": "삼성전자"},
+                {"itemCode": "000660", "stockName": "SK하이닉스"},
+            ]).encode("utf-8")
+        if "page=2" in url:
+            return json.dumps([
+                {"reutersCode": "373220", "stockName": "LG에너지솔루션"},
+            ]).encode("utf-8")
+        return b"[]"
+
+    monkeypatch.setattr(nk, "_get", fake_get)
+    assert nk.kospi200_members() == ["000660", "005930", "373220"]
+
+
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-v"]))

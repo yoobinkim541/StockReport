@@ -237,8 +237,26 @@ def _collect_allowed_fact_tokens(data):
     return {t for t in tokens if t}
 
 
+_STANDARD_OVERLAY_ACRONYMS = frozenset({
+    # 지수·통화·거래소·기본 용어
+    "SPY", "QQQ", "KOSPI", "KOSDAQ", "NASDAQ", "NASDAQ100", "NAS100",
+    "USD", "KRW", "JPY", "EUR", "CNY", "FX", "ETF", "ETN_NONE", "ADR", "IPO", "KRX", "SEC",
+    "US", "KR", "UK", "EU", "JP", "CN", "KST", "UTC", "EST", "EDT", "ET",
+    "KS", "KQ", "TR", "PR", "LG", "SK", "TOP", "SOL", "TIGER", "KODEX", "ACE", "RISE", "PLUS",
+    # 재무·밸류에이션·실적 지표 (티커가 아닌 표준 약어 — 오탐으로 리포트 코멘트 전체 거절 방지)
+    "ROIC", "ROE", "ROA", "ROI", "FCF", "EBITDA", "EBIT", "EPS", "PER", "PBR", "PSR", "PEG",
+    "EV", "PE", "PB", "PS", "CAGR", "WACC", "CAPEX", "OPEX", "DCF", "BPS", "NAV", "AUM",
+    "YOY", "QOQ", "MOM", "TTM", "YTD", "MTD", "WTD", "EOD", "OOS", "MDD", "DCA",
+    # 기술적·거시·산업 약어
+    "RSI", "MACD", "ATR", "VWAP", "EMA", "SMA", "ADX", "OBV", "VIX", "DXY", "WTI", "OPEC", "SOFR",
+    "FOMC", "FED", "CPI", "PCE", "PPI", "GDP", "ISM", "PMI", "NFP",
+    "AI", "LLM", "API", "GPU", "CPU", "HBM", "DRAM", "NAND", "ASIC", "SAAS",
+    "CEO", "CFO", "CTO", "COO",
+}) - {"ETN_NONE"}
+
+
 def _collect_allowed_tickers(data):
-    tickers = {"SPY", "QQQ", "KOSPI", "KOSDAQ", "NASDAQ", "NASDAQ100", "NAS100", "USD", "KRW", "ETF", "TR", "PR", "RSI", "MACD", "API", "LLM", "LG", "SK", "KS", "KQ"}
+    tickers = set(_STANDARD_OVERLAY_ACRONYMS)
 
     def walk(value):
         if isinstance(value, dict):
@@ -246,6 +264,10 @@ def _collect_allowed_tickers(data):
             if isinstance(ticker, str):
                 tickers.add(ticker.split(".")[0].upper())
                 tickers.add(ticker.upper())
+            company = value.get("company")
+            if isinstance(company, str):
+                for tok in re.findall(r"(?<![A-Z0-9])[A-Z]{2,6}(?![A-Z0-9])", company):
+                    tickers.add(tok)
             for item in value.values():
                 walk(item)
         elif isinstance(value, list):
@@ -1521,18 +1543,40 @@ def _calc_portfolio_pnl(portfolio_results):
 
 
 def _fetch_korea_indices():
-    """Fetch KOSPI, KOSDAQ, USD/KRW exchange rate."""
+    """Fetch KOSPI, KOSDAQ, USD/KRW exchange rate (per-symbol latest non-NaN close).
+
+    KRW=X trades 24h while ^KS11/^KQ11 only publish on KRX sessions, so at 08:00 KST
+    (before KRX open) the final row of a multi-ticker download has a fresh KRW=X value
+    and NaN for ^KS11/^KQ11. Reading each series's last valid close over a 10-day window
+    prevents daily morning/holiday N/A regressions.
+    """
+    def _last_valid(close_obj, symbol):
+        if close_obj is None:
+            return None
+        try:
+            series = close_obj[symbol] if symbol in close_obj else None
+        except Exception:
+            series = None
+        if series is None:
+            return None
+        if hasattr(series, "dropna"):
+            valid = series.dropna()
+            if not valid.empty:
+                return valid.iloc[-1]
+            return None
+        return series
+
     try:
         data = yf.download(
             tickers="^KS11 ^KQ11 KRW=X",
-            period="2d",
+            period="10d",
             progress=False,
         )
-        close = data["Close"].iloc[-1] if not data.empty else None
+        close = data["Close"] if (data is not None and not data.empty and "Close" in data) else None
         if close is not None:
-            kospi = _fmt_index_value(close.get('^KS11'))
-            kosdaq = _fmt_index_value(close.get('^KQ11'))
-            fx = _fmt_index_value(close.get('KRW=X'))
+            kospi = _fmt_index_value(_last_valid(close, "^KS11"))
+            kosdaq = _fmt_index_value(_last_valid(close, "^KQ11"))
+            fx = _fmt_index_value(_last_valid(close, "KRW=X"))
             return kospi, kosdaq, fx
     except Exception:
         logger.warning("Korea indices fetch failed")

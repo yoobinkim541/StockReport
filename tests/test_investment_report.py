@@ -865,3 +865,33 @@ def test_llm_overlay_log_and_stats():
     assert stats["call_failed"] >= 1
     assert stats["disabled"] >= 1
     assert 0.0 <= stats["ok_rate"] <= 1.0
+
+
+def test_llm_overlay_guard_allows_standard_financial_acronyms_and_still_rejects_unknown_tickers():
+    data = _sample_clean_data()
+    ok_text = "## LLM 애널리스트 코멘트\n- MSFT는 AI 인프라와 ROIC·EPS·FCF·EBITDA 관점, CEO 발언 및 FOMC 일정 확인 필요"
+    assert _validate_llm_overlay(ok_text, data) == []
+
+    bad_text = "## LLM 애널리스트 코멘트\n- MSFT와 ETN의 ROIC 비교 필요"
+    issues = _validate_llm_overlay(bad_text, data)
+    assert issues and "ETN" in " ".join(issues) and "ROIC" not in " ".join(issues)
+
+
+def test_fetch_korea_indices_uses_last_valid_close_when_krx_row_is_nan(monkeypatch):
+    import numpy as np
+    import pandas as pd
+    import investment_report as ir
+
+    idx = pd.to_datetime(["2026-11-27", "2026-11-30"])
+    columns = pd.MultiIndex.from_product([["Close"], ["^KS11", "^KQ11", "KRW=X"]])
+    frame = pd.DataFrame(
+        [[2520.55, 712.34, 1395.20], [np.nan, np.nan, 1401.80]],
+        index=idx,
+        columns=columns,
+    )
+    monkeypatch.setattr(ir.yf, "download", lambda **kwargs: frame)
+
+    kospi, kosdaq, fx = ir._fetch_korea_indices()
+    assert kospi == "2,520.55"
+    assert kosdaq == "712.34"
+    assert fx == "1,401.80"

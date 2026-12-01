@@ -20,7 +20,7 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 
-def safe_unpickle(path: "str | os.PathLike[str] | Path") -> Optional[Any]:
+def safe_unpickle(path: "str | os.PathLike[str] | Path", *, evict_on_corrupt: bool = False) -> Optional[Any]:
     """소유자·심링크 검증을 거친 안전한 pickle 로드.
 
     검증 순서:
@@ -30,9 +30,12 @@ def safe_unpickle(path: "str | os.PathLike[str] | Path") -> Optional[Any]:
       (c) 통과 시에만 pickle.loads() 수행.
 
     어떤 단계든 실패하면 None 반환(+경고 로그). 호출부는 이를 캐시 미스로 처리해
-    원본 데이터를 재계산/재다운로드하면 된다.
+    원본 데이터를 재계산/재다운로드하면 된다. ``evict_on_corrupt=True`` 이면
+    심링크·소유자 검증을 통과한 뒤 역직렬화만 실패한 손상/구버전 pandas 캐시 파일을
+    제거해 매 실행마다 동일 오류가 반복되지 않게 한다.
     """
     p = Path(path)
+    verified_owned_file = False
     try:
         # (a) 심볼릭 링크 거부 — lstat 기반 검사라 경로 자체가 링크면 즉시 차단.
         if os.path.islink(p):
@@ -49,6 +52,7 @@ def safe_unpickle(path: "str | os.PathLike[str] | Path") -> Optional[Any]:
             )
             return None
 
+        verified_owned_file = True
         # (c) 검증 통과 — 역직렬화 수행.
         with open(p, "rb") as f:
             return pickle.loads(f.read())
@@ -56,6 +60,12 @@ def safe_unpickle(path: "str | os.PathLike[str] | Path") -> Optional[Any]:
         return None
     except Exception as e:  # 손상 파일·역직렬화 오류 등 → 캐시 미스 취급
         logger.warning("pickle 로드 실패(%s): %s", p, e)
+        if evict_on_corrupt and verified_owned_file:
+            try:
+                p.unlink(missing_ok=True)
+                logger.info("손상/비호환 pickle 캐시 자동 제거: %s", p)
+            except OSError:
+                pass
         return None
 
 

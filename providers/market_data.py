@@ -205,7 +205,7 @@ def load_cached_price_ohlc(symbol: str):
         return None
     for path in _cached_price_paths(symbol):
         try:
-            df = safe_unpickle(path)
+            df = safe_unpickle(path, evict_on_corrupt=True)
             if df is not None and not getattr(df, "empty", True):
                 return normalize_ohlc_frame(df)
         except Exception:
