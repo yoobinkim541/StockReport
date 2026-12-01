@@ -98,7 +98,7 @@ def _screener_section():
     topn = st.slider("상위 N", 10, 50, 20, 5, key="scr_topn")
     last = cached.screener_last()
     c_run, c_info = st.columns([1, 2.2], vertical_alignment="center")
-    run = c_run.button("🔄 다시 실행 (최대 1분)" if last else "▶ 스크리너 실행 (최대 1분)",
+    run = c_run.button("다시 실행 (최대 1분)" if last else "스크리너 실행 (최대 1분)",
                        key="scr_btn", type="primary", width="stretch")
     if run:
         cached.screener.clear()                       # 인메모리 캐시 무시 — 진짜 재계산
@@ -329,7 +329,7 @@ def _screener_detail(event, rows, feats, importance):
     with tcol:
         st.markdown("**전체 피처** — 모델 중요도 순 · 한글 라벨")
     with bcol:
-        if st.button("🔍 종목 분석 열기", key=f"_scr_open_{t}", width="stretch"):
+        if st.button("종목 분석 열기", key=f"_scr_open_{t}", width="stretch"):
             ui_actions.open_ticker(str(t), toast=f"종목 분석 → {t}")
     if fr:
         cats = ["전체"] + sorted({x["구분"] for x in fr})
@@ -377,7 +377,7 @@ def _backtest_section():
     st.caption("QQQ 3년 실제 데이터 (중첩 표본외)")
     last = cached.backtest_last()
     c_run, c_info = st.columns([1, 2.2], vertical_alignment="center")
-    run = c_run.button("🔄 다시 실행 (최대 1분)" if last else "▶ 백테스트 실행 (최대 1분)",
+    run = c_run.button("다시 실행 (최대 1분)" if last else "백테스트 실행 (최대 1분)",
                        key="bt_btn", type="primary", width="stretch")
     if run:
         cached.backtest.clear()                       # 인메모리 캐시 무시 — 진짜 재계산
@@ -419,7 +419,7 @@ def _backtest_section():
 
 @st.fragment
 def _axes_gate_section():
-    st.subheader("🚦 가격축 ★게이트")
+    st.subheader("가격축 ★게이트")
     st.caption("주간 재검증(토) — 순비용 워크포워드 vs 지수 · 국내는 25년 시가총액(상폐 포함) · "
                "미국은 S&P500 시점 멤버십(상폐 가격이 없으면 커버리지를 낮춤)")
     g = cached.axes_gate()
@@ -465,7 +465,7 @@ def _axes_gate_section():
         # 🛡️ 레짐 방어 오버레이 (KR — 수익 아님·낙폭 방어 추적)
         ro = e.get("regime_overlay") or {}
         if ro and not ro.get("error"):
-            with st.expander(f"🛡️ 레짐 방어 오버레이 — {_GATE_CODE.get(str(ro.get('code') or ''), _axis_label(ro.get('code')))}"):
+            with st.expander(f"레짐 방어 오버레이 — {_GATE_CODE.get(str(ro.get('code') or ''), _axis_label(ro.get('code')))}"):
                 st.caption("강세(지수>200MA)=고가모멘텀 · 약세=저변동 전환. **수익 엔진 아님 — 낙폭 방어용.**")
                 ov, bn, of = ro.get("overlay") or {}, ro.get("bench") or {}, ro.get("offense_alone") or {}
                 k = st.columns(4)
@@ -483,7 +483,7 @@ def _axes_gate_section():
         # 💸 비용·회전율 (확실한 실행 권고)
         cs = e.get("cost_sensitivity") or {}
         if cs and not cs.get("error"):
-            with st.expander("💸 비용·회전율 최적화 — 확실한 실행 권고"):
+            with st.expander("비용·회전율 최적화 — 확실한 실행 권고"):
                 cur, best = cs.get("current") or {}, cs.get("best") or {}
                 st.caption(f"축 {_axis_text(cs.get('axis'))} · 월간 리밸 회전율 비용이 순수익을 **연 {cur.get('drag_pp')}%p** 갉아먹음")
                 st.dataframe(pd.DataFrame([{
@@ -512,7 +512,7 @@ def _axes_gate_section():
 
 @st.fragment
 def _learning_section():
-    st.subheader("🧬 정책 학습 곡선")
+    st.subheader("정책 학습 곡선")
     st.caption("모의 자기개선 — 주별 표본외 + 정직 판정 (순비용 기준 · 발전하면 보이고 안 되면 무엣지)")
     mk = st.radio("시장", ["kr_mock", "us_mock"], horizontal=True, key="evo_market",
                   format_func=lambda s: "국내 (KR)" if s == "kr_mock" else "미국 (US)")

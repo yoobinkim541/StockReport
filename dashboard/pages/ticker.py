@@ -83,7 +83,7 @@ def render():
     # 가격 차트 — 풀폭 · 봉/기간/차트종류/지표 컨트롤 (+ 보유 시 평단 수평선)
     if yf_price is not None:
         # ⚡자동 갱신 토글은 fragment **밖** — 켜고 끄기가 래퍼(주기 재실행)를 전환해야 함
-        live = st.toggle("⚡ 자동 갱신 (8초)", key="_chart_live",
+        live = st.toggle("자동 갱신 (8초)", key="_chart_live",
                          help="실시간가로 마지막 봉·현재가 갱신 — 보던 위치·드로잉 유지 (호가·히어로도 함께 전환)")
         _chart = (_price_chart_replay if st.session_state.get("_chart_replay_playing")
                   else (_price_chart_live if live else _price_chart_frag))
@@ -131,7 +131,7 @@ def _world_context(ticker):
     if not issues and not chain:
         return
     n_total = ((wt.get("stats") or {}).get("issues") or 0)
-    with st.expander(f"🧭 축적 맥락 — 월드 메모리 (관련 이슈 {len(issues)}건 · 전체 {n_total}건)",
+    with st.expander(f"축적 맥락 — 월드 메모리 (관련 이슈 {len(issues)}건 · 전체 {n_total}건)",
                      expanded=False):
         if chain:
             st.markdown("**스토리 체인 (오래된→최신)**")
@@ -681,7 +681,7 @@ def _llm_analysis_section(ticker, hist, price):
     강점/리스크 균형 강제(한쪽 비면 폐기) — 정직 라벨 필수.
     """
     import json as _j
-    with st.expander("🤖 AI 종목 분석"):
+    with st.expander("AI 종목 분석"):
         st.caption("자동 해설 — **검증 안 된 참고용·매매신호 아님** · 이 시스템이 계산한 "
                    "지표만 근거로 서술 · 처방 금지어 필터·강점/리스크 균형 강제 · "
                    "24시간 캐시")
@@ -696,7 +696,7 @@ def _llm_analysis_section(ticker, hist, price):
         facts_json = _j.dumps(_llm_analysis_facts(ticker, hist, price),
                               ensure_ascii=False, sort_keys=True, default=str)
         if res_key not in st.session_state:
-            if st.button("🤖 분석 생성", key=f"_llman_btn_{ticker}",
+            if st.button("분석 생성", key=f"_llman_btn_{ticker}",
                          help="LLM 1회 호출 (최대 90초·이후 24h 캐시)"):
                 with st.spinner("AI 분석 생성 중… (최대 90초)"):
                     st.session_state[res_key] = cached.llm_analysis(ticker, facts_json)
@@ -735,7 +735,7 @@ def _llm_analysis_section(ticker, hist, price):
         st.caption(f"상태: {status_label} · "
                    f"{ana.get('generated_at', '')} · {ana.get('model', '')} · "
                    "표시·참고용 — 시스템 판단(신호·배분)에 미반영")
-        if st.button("🔄 재생성", key=f"_llman_re_{ticker}", help="캐시 무시하고 새로 생성"):
+        if st.button("재생성", icon=":material/refresh:", key=f"_llman_re_{ticker}", help="캐시 무시하고 새로 생성"):
             from dashboard import views as _views
             with st.spinner("AI 분석 재생성 중… (최대 90초)"):
                 st.session_state[res_key] = _views.llm_stock_analysis(
@@ -749,12 +749,12 @@ def _llm_related_section(ticker):
 
     fragment — 추천/이동 버튼이 페이지 전체 rerun 을 유발하지 않음. 정직 라벨 필수.
     """
-    with st.expander("🤖 AI 연관 종목 추천"):
+    with st.expander("AI 연관 종목 추천"):
         st.caption("자동 아이디어 — **검증 안 된 참고용·매매신호 아님** · 응답 종목은 "
                    "허용 목록으로 검증(없는 종목은 버림) · 24시간 캐시")
         res_key = f"_llmrel_res_{ticker}"
         if res_key not in st.session_state:
-            if st.button("🤖 추천 받기", key=f"_llmrel_btn_{ticker}",
+            if st.button("추천 받기", key=f"_llmrel_btn_{ticker}",
                          help="LLM 1회 호출 (최대 60초·이후 24h 캐시)"):
                 with st.spinner("LLM 연관 종목 생성 중… (최대 60초)"):
                     st.session_state[res_key] = cached.llm_related(ticker)
@@ -794,7 +794,7 @@ def _macro_sections(ticker, hist):
     """
     prof = data.series_profile(hist)
     if prof:
-        st.markdown("##### 📊 성과 프로필")
+        st.markdown("##### 성과 프로필")
 
         def _c(v):
             # 값 없음(None)은 중립색 — `(None or 0) >= 0` 이 초록을 칠하던 것 방지
@@ -825,7 +825,7 @@ def _macro_sections(ticker, hist):
     if ticker == "KRW=X":
         fx = cached.fx_timing() or {}
         if fx.get("ok"):
-            st.markdown("##### 💱 환전 타이밍 (3년 백분위)")
+            st.markdown("##### 환전 타이밍 (3년 백분위)")
             st.info(f"{fx.get('emoji', '')} **{fx.get('verdict', '')}** — 현재 "
                     f"{fx.get('rate', 0):,.1f}원 · 3년 분포 상위 {fx.get('pct_display', 0):.0f}% "
                     f"구간 · 권장: {fx.get('action', '')} (환전 배율 {fx.get('multiplier', 1):g}×)")
@@ -837,7 +837,7 @@ def _macro_sections(ticker, hist):
     elif ticker == "^TNX":
         pct = data.history_percentile(hist, years=10)
         if pct is not None:
-            st.markdown("##### 🏦 금리 레벨 맥락")
+            st.markdown("##### 금리 레벨 맥락")
             st.info(f"현재 미 10년물 금리는 **최근 10년 분포의 상위 {100 - pct:.0f}%** 수준 — "
                     f"금리 ↑ = 성장주 할인율·금 보유비용 압박, ↓ = 위험자산 우호 "
                     f"(백분위 {pct:.0f})")
@@ -845,7 +845,7 @@ def _macro_sections(ticker, hist):
         try:
             si = cached.ohlc("SI=F", "6mo")
             ratio = float(hist["Close"].dropna().iloc[-1]) / float(si["Close"].dropna().iloc[-1])
-            st.markdown("##### 🥇 금은비")
+            st.markdown("##### 금은비")
             st.info(f"금은비 **{ratio:.1f}** — 역사 평균대 60~70. 80↑ = 은 상대 저평가, "
                     f"50↓ = 금 상대 저평가 신호로 해석되곤 함 (참고용)")
         except Exception:
@@ -854,7 +854,7 @@ def _macro_sections(ticker, hist):
     # ── 🔗 연관 자산 — 90일 상관·30일 등락 ──
     rel = cached.macro_corr(ticker) or []
     if rel:
-        st.markdown("##### 🔗 연관 자산 — 90일 상관")
+        st.markdown("##### 연관 자산 — 90일 상관")
         cols = st.columns(min(len(rel), 3))
         for i, r in enumerate(rel[:3]):
             with cols[i]:
@@ -884,7 +884,7 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
         [1.65, 0.62, 0.44, 0.56, 1.36, 0.62 if fullscreen else 0.32], vertical_alignment="center",
     )
     if not fullscreen:   # 풀뷰는 상단 '↙ 종목 분석' 이 복귀 — 이 칸은 리플레이 토글 자리
-        if cfull.button("⛶", key="_chart_fullbtn", help="전체화면 풀차트 — 모든 컨트롤 그대로"):
+        if cfull.button(":material/fullscreen:", key="_chart_fullbtn", help="전체화면 풀차트 — 모든 컨트롤 그대로"):
             pg = st.session_state.get("_chart_page")
             if pg:
                 st.switch_page(pg)
@@ -1326,7 +1326,7 @@ def _alert_section(ticker, hist):
     """
     alerts = data.ticker_alerts(ticker)
     # 라벨은 고정 — 개수를 넣으면 등록 직후 라벨 변경으로 expander 가 접힘(위젯 상태=라벨 키)
-    with st.expander("🔔 가격 알림"):
+    with st.expander("가격 알림"):
         if alerts:
             st.caption(f"활성 알림 {len(alerts)}건")
         try:
@@ -1419,7 +1419,7 @@ def _live_top_body(ticker, hist, yf_price, prev, pos):
     with gcol:
         if ts:
             theme.render(theme.rating_gauge_html(ts["score"], sub=ts["sub"],
-                                                 title="📐 기술적 분석"))
+                                                 title="기술적 분석"))
         else:
             st.caption("기술 신호 없음")
     # 매크로 자산은 밸류에이션(PER·RIM·목표가) 개념이 없어 가치평가 게이지 자체를 생략
@@ -1488,7 +1488,7 @@ def _orderbook_section_body(ticker, hist, prev):
             st.caption("💡 미국 종목은 실시간 가격만 제공 (10단계 호가는 국내만)")
         return
     live = "⚡스트림" if rq.get("source") == "kis_ws" else "REST 지연 — 스트림 편입 중(~1.5분)"
-    st.markdown(f"##### 📊 실시간 호가 — 10단계 · {live} · 상승 🔴/하락 🔵")
+    st.markdown(f"##### 실시간 호가 — 10단계 · {live} · 빨강 상승 / 파랑 하락")
     _orderbook(rq, hist, prev, rq.get("price"))
 
 
@@ -1555,7 +1555,7 @@ _TRPR_WIN = {"1y": 365, "3y": 365 * 3, "5y": 365 * 5}
 @st.fragment
 def _etf_tr_pr_section(ticker, peers):
     """📈 수익률·리스크 — TR(배당재투자) vs PR(가격) + 벤치 TR 오버레이 (커버드콜 핵심 뷰)."""
-    st.subheader("📈 수익률·리스크 (TR vs PR)")
+    st.subheader("수익률·리스크 (TR vs PR)")
     d = cached.tr_pr(ticker)
     if not d:
         st.caption("총수익·가격수익 데이터가 없습니다.")
@@ -1610,7 +1610,7 @@ def _etf_peer_section(ticker, peers):
     if not rows:
         return                                     # 그룹 미등록 — 섹션 자연 생략 (정직)
     grp = peers["group"]
-    st.subheader(f"🏆 동종 ETF 비교 — {grp['name']}")
+    st.subheader(f"동종 ETF 비교 — {grp['name']}")
     from providers.etf_data import normalize_ticker
     me = normalize_ticker(ticker)
     mine = next((r for r in rows if r["ticker"] == me), None)
@@ -2079,13 +2079,13 @@ def _valuation(ticker, price=None):
     total_rec = sum(rec_counts.values())
     if total_rec > 0:
         buyers = rec_counts.get("buy", 0) + rec_counts.get("strong_buy", 0)
-        st.markdown("##### 🎯 애널리스트 의견")
+        st.markdown("##### 애널리스트 의견")
         st.markdown(f"애널리스트 **{total_rec}명 중 {buyers}명**이 매수 의견을 냈어요.")
         st.plotly_chart(charts.analyst_ratings(rec), width="stretch", config=_NOBAR)
     # 🎯 예상 목표주가 팬 차트 (과거 1y + 1년 후 최고/평균/최저 투영)
     if c.get("target_mean") and price:
         up = c.get("target_upside_pct")
-        st.markdown("##### 🎯 예상 목표주가 (1년)")
+        st.markdown("##### 예상 목표주가 (1년)")
         st.markdown(f"평균 목표가 **{_fmt_t(c['target_mean'])}**"
                     + (f" — 지금보다 **{up:+.1f}%**" if up is not None else ""))
         st.plotly_chart(
@@ -2117,7 +2117,7 @@ def _valuation(ticker, price=None):
 
     # 🎯 적정가 인디케이터 — 멀티플 기반 (Fwd EPS × PER + 성장 지표). RIM·DDM 은 보조 참고
     if fv and price:
-        st.markdown("##### 🎯 적정가 인디케이터 — 멀티플 기반")
+        st.markdown("##### 적정가 인디케이터 — 멀티플 기반")
         fair = fv["fair"]
         st.plotly_chart(charts.bullet_bands(
             price, [("선행 EPS×PER (±15%)", fair * 0.85, fair, fair * 1.15)],
@@ -2160,7 +2160,7 @@ def _valuation(ticker, price=None):
                    "성장주에는 보수적이라 멀티플 기준가와 병행 해석")
     h = v.get("history") or []
     if h:
-        st.markdown("##### 📈 실적 서프라이즈 이력")
+        st.markdown("##### 실적 서프라이즈 이력")
         _surprise_chart(h, "실적 서프라이즈 (최근)", key=f"{ticker}_val")
     st.caption("정보·표시용 · 매매신호 아님")
 
@@ -2171,7 +2171,7 @@ def _per_self_band_section(ticker, m):
     피어 비교와 달리 API 키·네트워크 부담 없이 항상 계산 가능 — 이 종목이 자기 자신의
     최근 역사 대비 비싼지/싼지를 보여주는 기본 지표.
     """
-    st.markdown("##### 📐 자체 역사 PER 밴드")
+    st.markdown("##### 자체 역사 PER 밴드")
     try:
         hist2 = cached.ohlc(ticker, period="2y")
         rows = cached.earnings_history_deep(ticker)
@@ -2199,7 +2199,7 @@ def _peer_comparables_section(ticker, m, is_kr):
 
     국내는 DART_API_KEY 없으면(kr_yf_fallback) 이 종목 자체 멀티플부터 신뢰 불가라 생략.
     """
-    st.markdown("##### 🏭 동종업계 비교")
+    st.markdown("##### 동종업계 비교")
     if is_kr and m.get("kr_yf_fallback"):
         st.info("동종업계 비교는 전자공시 기반 국내 밸류에이션이 준비되면 표시됩니다.")
         return
@@ -2317,7 +2317,7 @@ def _financials(ticker):
             st.dataframe(pd.DataFrame(table), hide_index=True, width="stretch")
         kis_ratios = f.get("kis_ratios") or []
         if is_kr and kis_ratios:
-            st.markdown("##### 📐 재무비율 세분화")
+            st.markdown("##### 재무비율 세분화")
             ratio_table = [{
                 "결산연월": r.get("period"),
                 "매출증가율": f"{r['revenue_growth_pct']:+.1f}%" if r.get("revenue_growth_pct") is not None else "—",
@@ -2352,7 +2352,7 @@ def _kr_flow_section(flow: dict) -> None:
     if not flow or not flow.get("n"):
         st.info("국내 수급 데이터가 없습니다. 조회에 실패했거나, 신규 상장이라 이력이 부족할 수 있습니다.")
         return
-    st.markdown("##### 🌏 외인·기관 수급")
+    st.markdown("##### 외인·기관 수급")
     g = st.columns(3)
     g[0].metric("외인 순매수(5일)", f"{flow['foreign_net_5d']:+,.0f}주"
                 if flow.get("foreign_net_5d") is not None else "—")
@@ -2372,7 +2372,7 @@ def _kr_broker_opinions_section(rows: list[dict] | None) -> None:
     """국내 증권사별 투자의견·목표주가 (KIS 실계좌 API, 감사 후속). 최근 10건."""
     if not rows:
         return
-    st.markdown("##### 🏦 증권사별 투자의견")
+    st.markdown("##### 증권사별 투자의견")
     table = [{
         "일자": r.get("date"), "증권사": r.get("broker"), "의견": r.get("opinion"),
         "목표주가": f"₩{r['target_price']:,.0f}" if r.get("target_price") else "—",
@@ -2387,7 +2387,7 @@ def _kr_credit_short_section(credit: list[dict] | None, short: list[dict] | None
     """국내 신용잔고·공매도 추이 (KIS 실계좌 API, 감사 후속) — YF 엔 없는 KR 전용 지표."""
     if not credit and not short:
         return
-    st.markdown("##### 📉 신용잔고·공매도")
+    st.markdown("##### 신용잔고·공매도")
     g = st.columns(2)
     if credit:
         latest = credit[0]
@@ -2436,7 +2436,7 @@ def _institutional(ticker):
     ins = cached.insider(ticker)
     txs = ins.get("transactions") or []
     if txs:
-        st.markdown(f"##### 🧾 내부자거래 (미국 공시 Form 4) — 순매수 {ins.get('net_buy_shares', 0):,.0f}주 "
+        st.markdown(f"##### 내부자거래 (미국 공시 Form 4) — 순매수 {ins.get('net_buy_shares', 0):,.0f}주 "
                     f"(매수 {ins.get('n_buys', 0)}·매도 {ins.get('n_sells', 0)})")
         rows = [{"일자": t["date"], "임원": t["owner"], "직책": t["role"],
                  "구분": {"P": "매수", "S": "매도", "A": "무상", "M": "행사"}.get(t["code"], t["code"]),
@@ -2511,7 +2511,7 @@ def _congress_ticker_section(ticker):
         return
     head = (f"매수 {ct.get('buy_members', 0)}명 {_usd_short(ct.get('buy_amount_mid'))} · "
             f"매도 {ct.get('sell_members', 0)}명 {_usd_short(ct.get('sell_amount_mid'))}")
-    st.markdown("##### 🏛️ 의원 거래 (미 하원 공시 · 최근 1년) — " + head.replace("$", r"\$"))
+    st.markdown("##### 의원 거래 (미 하원 공시 · 최근 1년) — " + head.replace("$", r"\$"))
     st.dataframe(pd.DataFrame([{
         "일자": r.get("date"), "의원": r.get("representative"),
         "구분": _CONGRESS_TX.get(r.get("type"), r.get("type")), "금액(구간)": r.get("amount"),
@@ -2767,7 +2767,7 @@ def _entry_levels_section(ticker, hist, price):
     lv = data.entry_levels(price, supports, resists, fairs)
     if not lv:
         return
-    st.markdown("##### 🎯 진입 레벨 가이드 — 밸류 × 기술")
+    st.markdown("##### 진입 레벨 가이드 — 밸류 × 기술")
     mm = st.columns(4)
     zones = lv.get("zones") or []
     kr_quote = str(ticker).upper().endswith((".KS", ".KQ")) or (
@@ -2784,7 +2784,7 @@ def _entry_levels_section(ticker, hist, price):
                          delta=f"{z['pct']:+.1f}%", delta_color="off",
                          help=f"재료: {' + '.join(z['labels'])} — 스윙·매물대·반복 반응이 "
                               "이동평균보다 우선. 겹칠수록(×n) 신뢰↑ · 분할 접근 참고용")
-            if mm[i].button("🔔 도달 알림", key=f"_lvl_alert_{ticker}_{i}",
+            if mm[i].button("도달 알림", key=f"_lvl_alert_{ticker}_{i}",
                             help="이 존 상단 도달 시 텔레그램 알림 (봇 /alert 공용)"):
                 try:
                     from bot import price_alerts
@@ -2829,7 +2829,7 @@ def _fmt_trade_price(ticker: str, value) -> str:
 def _trade_history(ticker):
     """🧾 거래 이력 — 원장 최신순 · 행 선택 = 그 기록만 취소 (임의 시점·기록 전용)."""
     from lib import trade_events as te
-    st.markdown("##### 🧾 거래 이력")
+    st.markdown("##### 거래 이력")
     trades = data.trade_events(ticker)
     ordered = list(reversed(trades))                   # 표시 순서(최신 위) = 선택 인덱스
     sel_ev = None
@@ -2887,7 +2887,7 @@ def _manage_position(ticker, cur_price, pos):
     cur = float(cur_price or 0.0)
     held = pos["shares"] if pos else 0.0
     st.divider()
-    st.markdown("##### ⚙️ 내 포지션 관리")
+    st.markdown("##### 내 포지션 관리")
     _kr_quote = str(ticker).upper().endswith((".KS", ".KQ"))
     _fmt_pos = _f_krw if _kr_quote else data.f_usd
     top = st.columns([1.15, 1, 1, 1])
@@ -2946,7 +2946,7 @@ def _manage_position(ticker, cur_price, pos):
                 note += f", fx {fx:.1f}"
             note += ")"
             b1, b2 = st.columns(2)
-            if b1.button(f"💧 {freq} 적립 1회 기록", key="acc_btn", type="primary",
+            if b1.button(f"{freq} 적립 1회 기록", key="acc_btn", type="primary",
                          disabled=(amount_usd <= 0 or qty <= 0 or cur <= 0), width="stretch"):
                 _apply_action(lambda: _hm().buy_holding(
                     ticker, round(qty, 4), round(cur, 4), note=note))
@@ -2955,7 +2955,7 @@ def _manage_position(ticker, cur_price, pos):
             _plan = accumulation.plan_for(ticker)
             _amt_raw = amt
             _cur_code = "KRW" if currency == "₩ 원화" else "USD"
-            if b2.button(f"🔁 자동 기록 등록 — {freq} 종가", key="acc_auto_btn",
+            if b2.button(f"자동 기록 등록 — {freq} 종가", key="acc_auto_btn",
                          disabled=(_amt_raw <= 0), width="stretch",
                          help="등록하면 매 미국 세션 마감 후 그날 종가·확정 종가 환율로 "
                               "자동 기록 (실주문 아님 — 키움 주식모으기 결과를 거울처럼 반영)"):
@@ -2978,7 +2978,7 @@ def _manage_position(ticker, cur_price, pos):
                 q = st.number_input(f"축소 주수 (0 = 전량, 보유 {held:g})", min_value=0.0,
                                     max_value=float(held), value=0.0, step=0.0001, format="%.4f", key="red_qty")
                 lab = "전량 정리" if q <= 0 else f"{q:.4f}주 축소"
-                if st.button(f"➖ {lab} 기록", key="red_btn", width="stretch"):
+                if st.button(f"{lab} 기록", key="red_btn", width="stretch"):
                     _apply_action(lambda: _hm().sell_holding(ticker, q if q > 0 else None, price_usd=round(cur, 4)))
         else:                                                       # 추가(신규·증액)
             c = st.columns(2)
@@ -2986,7 +2986,7 @@ def _manage_position(ticker, cur_price, pos):
                                   format="%.4f", key="add_qty")
             px = c[1].number_input("단가 ($)", min_value=0.0, value=round(cur, 2), step=0.01, key="add_px")
             st.caption(f"→ 약 ${q * px:,.2f} 취득 기록 (평단 자동 재계산)")
-            if st.button("➕ 보유 추가 기록", key="add_btn", type="primary",
+            if st.button("보유 추가 기록", key="add_btn", type="primary",
                          disabled=(q <= 0 or px <= 0), width="stretch"):
                 _apply_action(lambda: _hm().buy_holding(ticker, round(q, 4), round(px, 4)))
         st.caption("기록은 잠금으로 보호됩니다. 실계좌 주문은 없고, 기록만 남습니다.")

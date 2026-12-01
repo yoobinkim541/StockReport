@@ -381,7 +381,7 @@ def _render_vision_pattern_section(snapshot: Mapping[str, Any], hist) -> None:
     identity 가 다르면(새 봉·다른 봉 단위 등) 이전 결과를 보여 주지 않는다.
     """
     ticker = str(snapshot.get("symbol") or "")
-    st.markdown("###### 🤖 AI 시각 분석 (삼각수렴·엘리엇 파동 등)")
+    st.markdown("###### AI 시각 분석 (삼각수렴·엘리엇 파동 등)")
     if hist is None or getattr(hist, "empty", True) or not ticker:
         st.caption("차트 데이터가 없어 시각 분석을 사용할 수 없습니다.")
         return

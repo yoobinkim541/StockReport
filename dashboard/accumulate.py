@@ -72,7 +72,7 @@ def sidebar_rail() -> None:
         f'align-items:center;padding:2px 2px 6px"><b style="font-size:0.85rem">💰 주식 모으기</b>'
         f'</div>{head}{auto}</div>',
         unsafe_allow_html=True)
-    if st.button("💰 모으기 관리", width="stretch", key="_accum_btn",
+    if st.button("모으기 관리", width="stretch", key="_accum_btn",
                  help="오늘 배분 계획·기록·자동 플랜 금액/주기 편집 (기록 전용 — 실주문 아님)"):
         _manage_dialog()
 
@@ -118,7 +118,7 @@ def _manage_dialog():
     done_key = "_accum_recorded"
     already = st.session_state.get(done_key) == date.today().isoformat()
     c1, c2 = st.columns([1, 1.6])
-    if c1.button(f"📥 오늘 모으기 기록 ({len(ok_rows)}종목)", type="primary",
+    if c1.button(f"오늘 모으기 기록 ({len(ok_rows)}종목)", type="primary",
                  disabled=(already or not ok_rows), key="_accum_rec"):
         import holding_manager
         okc, fails = 0, []
@@ -143,7 +143,7 @@ def _manage_dialog():
     # ── 🔁 자동 기록 플랜 — 금액·주기 즉시 편집 (last_run 보존·재트리거 없음) ──
     from lib import accumulation
     aps = accumulation.load_plans()
-    st.markdown("##### 🔁 자동 기록 플랜 — 금액·주기 바로 편집")
+    st.markdown("##### 자동 기록 플랜 — 금액·주기 바로 편집")
     _FREQS = ["매일", "매주", "매월"]
     if aps:
         for p_ in aps:
@@ -185,7 +185,7 @@ def _manage_dialog():
         st.caption("등록된 플랜 없음 — 아래에서 바로 추가하거나 종목분석 ⚙️ 적립 폼에서 등록")
 
     # 신규 플랜 추가 (다이얼로그에서 바로)
-    with st.expander("➕ 새 자동 모으기 추가", expanded=not aps):
+    with st.expander("새 자동 모으기 추가", expanded=not aps):
         n1, n2, n3, n4 = st.columns([1.6, 1.1, 0.9, 0.9], vertical_alignment="bottom")
         _cand = [t for t in ticker_names.universe()
                  if not any(p.get("ticker") == t for p in aps)]
@@ -198,7 +198,7 @@ def _manage_dialog():
                                    value=10_000.0 if new_cur == "₩ 원화" else 10.0,
                                    key="_ap_new_amt")
         new_frq2 = n4.selectbox("주기", _FREQS, key="_ap_new_frq")
-        if st.button("🔁 자동 모으기 등록", key="_ap_new_btn", type="primary",
+        if st.button("자동 모으기 등록", key="_ap_new_btn", type="primary",
                      disabled=(not new_t or new_amt2 <= 0)):
             tk = ticker_names.normalize_input(str(new_t)) or str(new_t).upper()
             msg = accumulation.upsert_plan(tk, new_amt2,
@@ -209,7 +209,7 @@ def _manage_dialog():
                 st.rerun()
 
     # ── 비중 편집 (봇 /holding dca 와 동일 소스·합계 자동 정규화) ──
-    with st.expander("⚖️ 모으기 비중 편집", expanded=False):
+    with st.expander("모으기 비중 편집", expanded=False):
         try:
             import holding_manager
             w_normal, _ = holding_manager.get_dca_weights()
@@ -227,7 +227,7 @@ def _manage_dialog():
                                placeholder="예: AVGO").strip().upper()  # ticker-ok 사용자 입력 예시
         new_w = nc2.number_input("신규 비중 %", min_value=0.0, max_value=100.0,
                                  value=0.0, step=1.0, key="_accw_neww")
-        if st.button("💾 비중 저장 (합계 자동 정규화 · 0% = 제외)", key="_accw_save"):
+        if st.button("비중 저장 (합계 자동 정규화 · 0% = 제외)", key="_accw_save"):
             # % → 분수로 변환해 전달 (set_dca_weights 의 `v>1 → /100` 휴리스틱이
             # 정확히 1% 입력을 분수 1.0=100% 로 오인하는 경계 방어)
             updates = {t: v / 100.0 for t, v in edited.items()}

@@ -532,7 +532,7 @@ def market_treemap(rows: list[dict], height: int | None = None):
         textfont=dict(size=11, color="white", family=theme._NUM_FONT),
         customdata=names, hovertext=pcts,
         marker=dict(colors=colors,
-                    colorscale=[[0.0, _RED], [0.5, mid], [1.0, _GREEN]],
+                    colorscale=[[0.0, _DOWN], [0.5, mid], [1.0, _UP]],   # 국내 관례: 하락 파랑 · 상승 빨강
                     cmid=0, cmin=-3, cmax=3, showscale=False,
                     line=dict(width=1, color=edge)),
         tiling=dict(pad=1), root=dict(color="rgba(0,0,0,0)"),

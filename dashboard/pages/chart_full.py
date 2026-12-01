@@ -111,7 +111,7 @@ def render():
         f'{"⚡ 실시간 시세" if rq and rq.get("price") else "지연 종가"}</span></div>',
         unsafe_allow_html=True)
     pos = data.holding_position(t)
-    live = clive.toggle("⚡ 자동 갱신", key="_chart_live",
+    live = clive.toggle("자동 갱신", key="_chart_live",
                         help="8초마다 실시간가로 마지막 봉·현재가 갱신 — 보던 위치·드로잉 유지")
     _chart = (ticker_pg._price_chart_replay if st.session_state.get("_chart_replay_playing")
               else (ticker_pg._price_chart_live if live else ticker_pg._price_chart_frag))

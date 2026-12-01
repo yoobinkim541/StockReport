@@ -66,7 +66,7 @@ def render():
         # 데이터 공백(미지원 종목)과 일시 장애(공급자 타임아웃)를 구분할 수 없으므로
         # 캐시를 비우고 재조회할 수 있는 경로를 준다 — 종전엔 TTL 만료까지 막혀 있었다.
         st.info("국내 ETF 데이터를 아직 준비하지 못했습니다 — 데이터 공급자 지연이면 잠시 후 다시 시도하세요.")
-        if st.button("🔄 다시 불러오기", key="_kr_etf_retry"):
+        if st.button("다시 불러오기", icon=":material/refresh:", key="_kr_etf_retry"):
             try:
                 cached.etf.clear()
             except Exception:

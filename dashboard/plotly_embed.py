@@ -176,36 +176,36 @@ _TEMPLATE = r"""
 <div id="wrap">
 <button id="bt-tools" class="tbtn" type="button" title="그리기 도구">그리기</button>
 <div id="tools">
-  <button id="bt-mag" class="tbtn on" title="그리기·편집 시 봉의 시가/고가/저가/종가에 착 붙음">🧲 자석</button>
+  <button id="bt-mag" class="tbtn on" title="그리기·편집 시 봉의 시가/고가/저가/종가에 착 붙음">자석</button>
   <button id="bt-hline" class="tbtn" title="차트에 짧게 긋기 = 시작점 가격 수평선">─ 수평선</button>
   <button id="bt-vline" class="tbtn" title="차트에 짧게 긋기 = 시작점 날짜 수직선">│ 수직선</button>
   <button id="bt-cross" class="tbtn" title="차트에 짧게 긋기 = 시작점 크로스라인(수평+수직)">✚ 크로스</button>
   <button id="bt-ray" class="tbtn" title="두 점을 긋면 오른쪽으로 무한 연장">↗ 레이</button>
   <button id="bt-ext" class="tbtn" title="두 점을 긋면 양방향 무한 연장">⤢ 연장선</button>
   <span class="tsep"></span>
-  <button id="bt-fib" class="tbtn" title="고점↔저점 긋기 = 되돌림 레벨 자동">🔱 피보나치</button>
-  <button id="bt-meas" class="tbtn" title="박스 드래그 = Δ가격·Δ%·봉수·기간">📏 측정</button>
-  <button id="bt-long" class="tbtn" title="진입→목표 위로 박스 드래그 = 롱 포지션(RR 1:1 손절 자동 · 조정은 지우고 다시)">📈 롱</button>
-  <button id="bt-short" class="tbtn" title="진입→목표 아래로 박스 드래그 = 숏 포지션(RR 1:1 손절 자동)">📉 숏</button>
-  <button id="bt-text" class="tbtn" title="차트에 짧게 긋기 = 시작점에 텍스트 메모">📝 메모</button>
+  <button id="bt-fib" class="tbtn" title="고점↔저점 긋기 = 되돌림 레벨 자동">피보나치</button>
+  <button id="bt-meas" class="tbtn" title="박스 드래그 = Δ가격·Δ%·봉수·기간">측정</button>
+  <button id="bt-long" class="tbtn" title="진입→목표 위로 박스 드래그 = 롱 포지션(RR 1:1 손절 자동 · 조정은 지우고 다시)">롱</button>
+  <button id="bt-short" class="tbtn" title="진입→목표 아래로 박스 드래그 = 숏 포지션(RR 1:1 손절 자동)">숏</button>
+  <button id="bt-text" class="tbtn" title="차트에 짧게 긋기 = 시작점에 텍스트 메모">메모</button>
   <span class="tsep"></span>
-  <button id="bt-reg" class="tbtn" title="구간을 박스로 드래그 = 종가 회귀 추세선 ±2σ 채널">📐 회귀추세</button>
-  <button id="bt-avwap" class="tbtn" title="차트에 짧게 긋기 = 그 봉부터 고정(앵커드) VWAP">⚓ 고정VWAP</button>
-  <button id="bt-vprof" class="tbtn" title="구간을 박스로 드래그 = 가격대별 거래량 프로필 + POC">📊 볼륨프로필</button>
+  <button id="bt-reg" class="tbtn" title="구간을 박스로 드래그 = 종가 회귀 추세선 ±2σ 채널">회귀추세</button>
+  <button id="bt-avwap" class="tbtn" title="차트에 짧게 긋기 = 그 봉부터 고정(앵커드) VWAP">고정VWAP</button>
+  <button id="bt-vprof" class="tbtn" title="구간을 박스로 드래그 = 가격대별 거래량 프로필 + POC">볼륨프로필</button>
   <span class="tsep"></span>
   <button id="bt-chan" class="tbtn" title="① 기준선 긋기 ② 반대편에서 짧게 긋기 = 평행 채널">∥ 채널</button>
-  <button id="bt-fork" class="tbtn" title="① P0→P1 긋기 ② P2에서 짧게 긋기 = 앤드류스 피치포크">🍴 피치포크</button>
-  <button id="bt-gann" class="tbtn" title="1×1 기준선을 그으면 갠 팬(1/8~8배 레이 9개)">🪜 갠 팬</button>
+  <button id="bt-fork" class="tbtn" title="① P0→P1 긋기 ② P2에서 짧게 긋기 = 앤드류스 피치포크">피치포크</button>
+  <button id="bt-gann" class="tbtn" title="1×1 기준선을 그으면 갠 팬(1/8~8배 레이 9개)">갠 팬</button>
   <button id="bt-fibext" class="tbtn" title="① A→B 파동 긋기 ② C에서 짧게 긋기 = 피보나치 확장 레벨">𝐄 피보확장</button>
-  <button id="bt-fibtz" class="tbtn" title="짧게 긋기 = 앵커 봉부터 피보나치 봉수(1·2·3·5·8…) 수직선">⏱ 타임존</button>
-  <button id="bt-cycle" class="tbtn" title="한 주기 폭을 그으면 등간격 순환 수직선 반복">🌀 순환선</button>
-  <button id="bt-ell" class="tbtn" title="점마다 짧게 긋기(1~5·A·B·C) · 버튼 재클릭=완료">🔤 엘리엇</button>
+  <button id="bt-fibtz" class="tbtn" title="짧게 긋기 = 앵커 봉부터 피보나치 봉수(1·2·3·5·8…) 수직선">타임존</button>
+  <button id="bt-cycle" class="tbtn" title="한 주기 폭을 그으면 등간격 순환 수직선 반복">순환선</button>
+  <button id="bt-ell" class="tbtn" title="점마다 짧게 긋기(1~5·A·B·C) · 버튼 재클릭=완료">엘리엇</button>
   <button id="bt-xabcd" class="tbtn" title="점 5개 짧게 긋기(X·A·B·C·D) — 5점에서 자동 완료">◇ XABCD</button>
-  <button id="bt-sess" class="tbtn" title="최근 10세션 가격대별 거래량 (인트라데이 5분·1시간 전용)">🧱 세션VP</button>
+  <button id="bt-sess" class="tbtn" title="최근 10세션 가격대별 거래량 (인트라데이 5분·1시간 전용)">세션VP</button>
   <span class="tsep"></span>
-  <button id="bt-replay" class="tbtn" title="과거 시점으로 되감아 한 봉씩 재생 — 매매 연습 (미래 봉 가림)">⏪ 리플레이</button>
+  <button id="bt-replay" class="tbtn" title="과거 시점으로 되감아 한 봉씩 재생 — 매매 연습 (미래 봉 가림)">리플레이</button>
   <button id="bt-erase" class="tbtn" title="그린 도형을 클릭해 선택한 뒤 누르기(또는 Delete 키) = 그 도형만 제거">⌫ 선택 삭제</button>
-  <button id="bt-clear" class="tbtn" title="직접 그린 도형 전체 제거">🗑 지우기</button>
+  <button id="bt-clear" class="tbtn" title="직접 그린 도형 전체 제거">지우기</button>
   <span id="tool-hint"></span>
   <span id="ohlcbar" style="margin-left:auto;font:11px 'JetBrains Mono', ui-monospace, monospace;
         color:var(--e-muted);white-space:nowrap"></span>

@@ -231,7 +231,7 @@ _VAL_ZONES = [
 
 def valuation_gauge_html(score, sub="") -> str:
     """가치평가 게이지 (score∈[-1,1]: -1 크게 고평가 ↔ +1 크게 저평가) — 표시·참고용."""
-    return rating_gauge_html(score, sub=sub, title="⚖️ 가치평가",
+    return rating_gauge_html(score, sub=sub, title="가치평가",
                              end_labels=("고평가", "저평가"), zones=_VAL_ZONES)
 
 
@@ -286,7 +286,7 @@ def _gauge_svg(value, vmin, vmax, zones, big=None, big_col=None, sub=None) -> st
         parts.append(f'<circle cx="{cx}" cy="{cy}" r="5" fill="{TEXT}"/>')
     bigtxt = big if big is not None else (f"{value:.0f}" if ok else "—")
     parts.append(f'<text x="{cx}" y="80" text-anchor="middle" fill="{big_col or TEXT}" '
-                 f'font-size="27" font-weight="700" font-family="{_NUM_FONT}">{bigtxt}</text>')
+                 f'font-size="27" font-weight="600" font-family="{_NUM_FONT}">{bigtxt}</text>')
     if sub:
         parts.append(f'<text x="{cx}" y="118" text-anchor="middle" fill="{MUTED}" '
                      f'font-size="11" font-family="{_NUM_FONT}">{sub}</text>')
@@ -582,7 +582,7 @@ def _money_compact(v, cur: str) -> str:
     return f"${v:,.0f}"
 
 
-def paper_rail_html(rows: list[dict], title="🧪 모의투자 · 평가액 · 현 세대 수익률") -> str:
+def paper_rail_html(rows: list[dict], title="모의투자 · 평가액 · 현 세대 수익률") -> str:
     """사이드바 모의 계좌 레일 (워치리스트와 동일 tn-wl 스타일 — 순수 빌더).
 
     rows: views.paper_glance 출력 [{label, currency, nav, cum_ret, current_cum_ret, day_ret, n_days,
@@ -708,7 +708,7 @@ def econ_calendar_html(events: list, start=None, weeks: int = 3) -> str:
         f".ec-dim .ec-date{{color:{MUTED}}}"
         ".ec-past{opacity:.55}"
         f".ec-date{{font-family:{_NUM_FONT};font-size:.72rem;color:{TEXT};margin-bottom:2px}}"
-        f".ec-mon{{color:{AMBER};font-weight:700}}"
+        f".ec-mon{{color:{AMBER};font-weight:600}}"
         f".ec-ev{{font-size:.68rem;color:{TEXT};white-space:nowrap;overflow:hidden;"
         "text-overflow:ellipsis;line-height:1.55;cursor:default}"
         f".ec-more{{font-size:.62rem;color:{MUTED}}}"
@@ -824,7 +824,7 @@ _CSS = f"""
 html, body, .stApp {{ overscroll-behavior: none; }}
 .stApp {{ background: {BG}; }}
 [data-testid="stHeader"] {{ background: transparent; }}
-.block-container {{ padding-top: 1.8rem; padding-bottom: 3.6rem; max-width: 1240px; }}
+.block-container {{ padding-top: 32px; padding-bottom: 64px; max-width: 1440px; }}
 
 /* ── 글꼴: 본문 Pretendard, 이모지는 토스페이스 ── */
 html, body, [class*="st-"], .stApp, p, span, div, label, input, button, textarea {{
@@ -840,7 +840,7 @@ html, body, [class*="st-"], .stApp, p, span, div, label, input, button, textarea
   background: linear-gradient(90deg, {PANEL} 25%, {PANEL2} 38%, {PANEL} 55%) !important;
   background-size: 400% 100% !important;
   animation: tn-shimmer 1.3s ease-in-out infinite;
-  border-radius: 20px;
+  border-radius: 16px;
 }}
 @keyframes tn-shimmer {{
   0% {{ background-position: 100% 50%; }}
@@ -850,36 +850,36 @@ html, body, [class*="st-"], .stApp, p, span, div, label, input, button, textarea
 [data-stale="true"] {{ animation: none !important; opacity: 1 !important; }}
 .stSpinner > div {{ border-top-color: {BLUE} !important; }}
 
-/* ── 타이포: 굵고 촘촘한 제목, 숫자는 등폭 숫자 ── */
-h1, h2, h3, h4, h5 {{ letter-spacing: -0.035em; font-weight: 700; color: {TEXT}; }}
-h1 {{ font-size: 1.75rem !important; font-weight: 800 !important; padding-bottom: .4rem !important; }}
+/* ── 타이포: 크기와 색으로 위계, 굵기는 600 까지. 숫자는 등폭 숫자 ── */
+h1, h2, h3, h4, h5 {{ letter-spacing: -0.01em; font-weight: 600; color: {TEXT}; }}
+h1 {{ font-size: 1.75rem !important; font-weight: 600 !important; padding-bottom: 8px !important; }}
 h2 {{ font-size: 1.4rem !important; }}
-h3 {{ font-size: 1.22rem !important; padding-top: 1.1rem !important; }}
-h4 {{ font-size: 1.1rem !important; padding-top: .9rem !important; }}
-h5 {{ font-size: 1rem !important; padding-top: .6rem !important; }}
+h3 {{ font-size: 1.22rem !important; padding-top: 16px !important; }}
+h4 {{ font-size: 1.1rem !important; padding-top: 12px !important; }}
+h5 {{ font-size: 1rem !important; padding-top: 8px !important; }}
 [data-testid="stMetricValue"], code, .tn-price, .tn-delta, .tn-wl-last, .tn-wl-chg,
 .tn-gauge text, .tn-sl-val, .tn-sl-delta, [data-testid="stDataFrame"] {{
   font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }}
 .tn-price, .tn-delta, .tn-wl-last, .tn-wl-chg {{ font-family: {_NUM_FONT}; }}
-[data-testid="stCaptionContainer"] {{ color: {MUTED} !important; font-size: .8rem; line-height: 1.5; }}
+[data-testid="stCaptionContainer"] {{ color: {MUTED} !important; font-size: .8rem; line-height: 20px; }}
 /* 해시·URL 같은 끊김 없는 긴 토큰이 컬럼 밖으로 넘쳐 옆 컬럼과 겹치지 않게 */
 [data-testid="stMarkdownContainer"], [data-testid="stCaptionContainer"] {{ overflow-wrap: anywhere; }}
 [data-testid="stMarkdownContainer"] a, [data-testid="stCaptionContainer"] a {{ text-decoration: none; font-weight: 500; }}
 [data-testid="stMarkdownContainer"] a:hover, [data-testid="stCaptionContainer"] a:hover {{ text-decoration: underline; }}
 [data-testid="stMarkdownContainer"] :not(pre) > code, [data-testid="stCaptionContainer"] :not(pre) > code {{
-  background: {PANEL2}; color: {MUTED}; border-radius: 6px; padding: 1px 6px; font-size: .78em;
-  font-family: {_NUM_FONT}; font-weight: 600; }}
+  background: {PANEL2}; color: {MUTED}; border-radius: 6px; padding: 2px 6px; font-size: .78em;
+  font-family: {_NUM_FONT}; font-weight: 500; }}
 
-/* ── 카드: 테두리 없이 바탕 명도 차이 + 큰 라운드 ── */
+/* ── 카드: 테두리 없이 바탕 명도 차이, 카드 16 · 컨트롤 10 · 칩 8 라운드 ── */
 [data-testid="stMetric"] {{
-  background: {PANEL}; border: none; border-radius: 20px;
-  padding: 18px 20px 16px; box-shadow: none; }}
+  background: {PANEL}; border: none; border-radius: 16px;
+  padding: 20px; box-shadow: none; }}
 [data-testid="stMetricLabel"] p {{
   color: {MUTED} !important; font-size: .8rem !important;
-  text-transform: none; letter-spacing: -0.01em; font-weight: 500; }}
-[data-testid="stMetricValue"] {{ font-size: 1.5rem !important; font-weight: 700; color: {TEXT};
-  letter-spacing: -0.035em; }}
-[data-testid="stMetricDelta"] {{ font-weight: 600; }}
+  text-transform: none; letter-spacing: 0; font-weight: 400; }}
+[data-testid="stMetricValue"] {{ font-size: 1.5rem !important; font-weight: 500; color: {TEXT};
+  letter-spacing: -0.01em; }}
+[data-testid="stMetricDelta"] {{ font-weight: 500; }}
 /* 메트릭 카드 하나만 든 컬럼: 같은 행 카드 높이를 맞춘다(델타 유무로 카드 높이가 들쭉날쭉하지 않게) */
 [data-testid="stColumn"]:has(> [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"]:only-child > [data-testid="stMetric"]) {{
   display: flex; flex-direction: column; }}
@@ -887,46 +887,48 @@ h5 {{ font-size: 1rem !important; padding-top: .6rem !important; }}
 [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"]:only-child:has(> [data-testid="stMetric"]) {{
   flex: 1 1 auto; }}
 [data-testid="stElementContainer"]:only-child > [data-testid="stMetric"] {{ height: 100%; }}
-[data-testid="stExpander"] {{ border: none; border-radius: 20px; background: {PANEL}; }}
-[data-testid="stExpander"] details {{ border: none !important; border-radius: 20px; }}
-[data-testid="stExpander"] summary {{ padding: 14px 20px; font-weight: 600; border-radius: 20px; }}
+[data-testid="stExpander"] {{ border: none; border-radius: 16px; background: {PANEL}; }}
+[data-testid="stExpander"] details {{ border: none !important; border-radius: 16px; }}
+[data-testid="stExpander"] summary {{ padding: 16px 20px; font-weight: 500; border-radius: 16px;
+  transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1); }}
 [data-testid="stExpander"] summary:hover {{ color: {TEXT}; background: {PANEL2}; }}
-[class*="st-key-tn-card"] {{ background: {PANEL}; border-color: transparent !important; border-radius: 20px !important; }}
-[data-testid="stDataFrame"], [data-testid="stTable"] {{ border: none; border-radius: 16px; overflow: hidden; }}
-[data-testid="stAlertContainer"] {{ border-radius: 16px; border: none; }}
+[class*="st-key-tn-card"] {{ background: {PANEL}; border-color: transparent !important; border-radius: 16px !important; }}
+[data-testid="stDataFrame"], [data-testid="stTable"] {{ border: none; border-radius: 12px; overflow: hidden; }}
+[data-testid="stAlertContainer"] {{ border-radius: 12px; border: none; }}
 [data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) {{ background: rgba(49,130,246,.12); }}
 [data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) {{ background: rgba(255,149,0,.13); }}
 [data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]) {{ background: rgba(240,68,82,.13); }}
 [data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) {{ background: rgba(0,180,110,.13); }}
-hr {{ border-color: {BORDER} !important; margin: 1.6rem 0 !important; }}
+hr {{ border-color: {BORDER} !important; margin: 32px 0 !important; }}
 
-/* ── 탭·세그먼트: 회색 트랙 위 떠 있는 칸 ── */
+/* ── 탭·세그먼트: 회색 트랙(12) 위 떠 있는 칸(12 − 패딩 4 = 8) ── */
 .stTabs [data-baseweb="tab-list"] {{
-  gap: 2px; border-bottom: none; background: {PANEL2};
-  border-radius: 14px; padding: 4px; width: fit-content; max-width: 100%; }}
+  gap: 4px; border-bottom: none; background: {PANEL2};
+  border-radius: 12px; padding: 4px; width: fit-content; max-width: 100%; }}
 .stTabs [data-baseweb="tab"] {{
-  color: {MUTED}; font-weight: 600; padding: 8px 14px; border-radius: 10px; }}
+  color: {MUTED}; font-weight: 500; padding: 8px 12px; border-radius: 8px;
+  transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms cubic-bezier(0.22, 1, 0.36, 1); }}
 .stTabs [aria-selected="true"] {{ color: {TEXT} !important; background: {_CHIP}; }}
 .stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {{ display: none; }}
 [data-testid="stButtonGroup"] div:has(> [data-testid^="stBaseButton-segmented_control"]) {{
-  background: {PANEL2}; border-radius: 14px; padding: 4px; gap: 2px; width: fit-content; max-width: 100%; }}
+  background: {PANEL2}; border-radius: 12px; padding: 4px; gap: 4px; width: fit-content; max-width: 100%; }}
 [data-testid="stButtonGroup"] [data-testid^="stBaseButton-segmented_control"] {{
-  border: none !important; border-radius: 10px !important; background: transparent !important;
-  color: {MUTED} !important; font-weight: 600; min-height: 34px; padding: 4px 11px; }}
+  border: none !important; border-radius: 8px !important; background: transparent !important;
+  color: {MUTED} !important; font-weight: 500; min-height: 32px; padding: 4px 12px; }}
 [data-testid="stButtonGroup"] [data-testid="stBaseButton-segmented_controlActive"] {{
-  background: {_CHIP} !important; color: {TEXT} !important; font-weight: 700; }}
+  background: {_CHIP} !important; color: {TEXT} !important; }}
 [data-testid="stButtonGroup"] [data-testid^="stBaseButton-pills"] {{
-  border: none !important; border-radius: 999px !important; background: {PANEL2} !important;
-  color: {TEXT} !important; font-weight: 600; }}
+  border: none !important; border-radius: 8px !important; background: {PANEL2} !important;
+  color: {TEXT} !important; font-weight: 500; }}
 [data-testid="stButtonGroup"] [data-testid="stBaseButton-pillsActive"] {{
   background: {BLUE}24 !important; color: {BLUE} !important; }}
 
-/* ── 버튼: 주요=토스 블루, 보조=회색 면 ── */
+/* ── 버튼: 주요=토스 블루, 보조=회색 면. 호버는 면 색, 누름은 살짝 축소 ── */
 .stButton button, [data-testid="stBaseButton-secondary"], [data-testid="stBaseButton-primary"],
 [data-testid="stFormSubmitButton"] button, [data-testid="stDownloadButton"] button,
 [data-testid="stPopover"] > div > button {{
-  border-radius: 14px !important; font-weight: 600; min-height: 42px;
-  transition: background .12s, transform .06s; }}
+  border-radius: 10px !important; font-weight: 500; min-height: 40px;
+  transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 120ms cubic-bezier(0.22, 1, 0.36, 1); }}
 [data-testid="stPopover"] > div > button p {{ white-space: nowrap; }}
 [data-testid="stBaseButton-secondary"], [data-testid="stPopover"] > div > button,
 [data-testid="stDownloadButton"] button {{
@@ -936,109 +938,115 @@ hr {{ border-color: {BORDER} !important; margin: 1.6rem 0 !important; }}
 [data-testid="stBaseButton-primary"] {{ background: {BLUE} !important; border: none !important; color: #fff !important; }}
 [data-testid="stBaseButton-primary"]:hover {{ background: #1b64da !important; }}
 .stButton button:active, [data-testid="stBaseButton-primary"]:active {{ transform: scale(.98); }}
+.stButton button:focus-visible, [data-testid^="stBaseButton"]:focus-visible {{
+  outline: 2px solid {BLUE} !important; outline-offset: 2px; }}
 [data-testid="stBaseButton-tertiary"], [data-testid="stBaseButton-borderless"] {{ color: {BLUE} !important; }}
 
 /* ── 입력: 테두리 없는 회색 면, 포커스 때만 파랑 ── */
 [data-baseweb="input"], [data-baseweb="input"] > div, [data-baseweb="select"] > div, [data-baseweb="textarea"],
 [data-baseweb="base-input"], [data-testid="stChatInput"] > div {{
-  border-radius: 14px !important; background: {PANEL2} !important; border-color: transparent !important; }}
+  border-radius: 10px !important; background: {PANEL2} !important; border-color: transparent !important; }}
 [data-baseweb="input"] input, [data-baseweb="textarea"] textarea, [data-baseweb="base-input"] input {{
   background: transparent !important; }}
 [data-baseweb="input"]:focus-within, [data-baseweb="select"]:focus-within > div,
 [data-baseweb="textarea"]:focus-within {{ border-color: {BLUE} !important; }}
 [data-testid="stWidgetLabel"] p {{ font-weight: 500; }}
 
-/* ── 사이드바: 바탕과 같은 면, 선택 메뉴는 회색 칸 ── */
+/* ── 사이드바: 바탕과 같은 면, 행 36 · 간격 2, 선택 메뉴는 회색 칸 ── */
 [data-testid="stSidebar"] {{ border-right: 1px solid {BORDER}; background: {BG}; }}
-[data-testid="stSidebar"] h3 {{ font-size: .95rem !important; color: {TEXT}; letter-spacing: -0.02em; padding-top: 0 !important; }}
+[data-testid="stSidebar"] h3 {{ font-size: .95rem !important; color: {TEXT}; letter-spacing: 0; padding-top: 0 !important; }}
 [data-testid="stSidebarNav"] ul {{ padding: 4px 8px 8px; }}
 [data-testid="stSidebarNav"] a {{
-  border-radius: 12px; margin: 1px 0; font-weight: 600; letter-spacing: -0.02em; }}
+  border-radius: 8px; margin: 2px 0; min-height: 36px; font-weight: 500; letter-spacing: 0;
+  transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1); }}
 [data-testid="stSidebarNav"] a:hover {{ background: {PANEL2}; }}
 [data-testid="stSidebarNav"] a span {{ color: {MUTED}; }}
+[data-testid="stSidebarNav"] a [data-testid="stIconMaterial"] {{ font-size: 18px; color: {MUTED}; }}
 [data-testid="stSidebarNav"] a[aria-current="page"] {{ background: {PANEL2}; }}
-[data-testid="stSidebarNav"] a[aria-current="page"] span {{ color: {TEXT}; font-weight: 700; }}
+[data-testid="stSidebarNav"] a[aria-current="page"] span {{ color: {TEXT}; font-weight: 600; }}
+[data-testid="stSidebarNav"] a[aria-current="page"] [data-testid="stIconMaterial"] {{ color: {BLUE}; }}
 
 ::-webkit-scrollbar {{ width: 8px; height: 8px; }}
 ::-webkit-scrollbar-track {{ background: transparent; }}
 ::-webkit-scrollbar-thumb {{ background: {BORDER}; border-radius: 8px; }}
 
-.tn-hero {{ display: flex; align-items: center; gap: 16px; margin: 2px 0 18px; }}
+.tn-hero {{ display: flex; align-items: center; gap: 16px; margin: 0 0 20px; }}
 .tn-badge {{
   width: 56px; height: 56px; border-radius: 50%; border: none !important;
   display: flex; align-items: center; justify-content: center;
-  font-weight: 800; font-size: 1rem; letter-spacing: -.03em; flex: 0 0 auto; }}
-.tn-hero-name {{ font-size: 1.3rem; font-weight: 700; color: {TEXT}; line-height: 1.2; letter-spacing: -0.035em; }}
-.tn-hero-sym {{ color: {MUTED}; font-size: .8rem; margin-top: 2px; }}
-.tn-hero-row {{ display: flex; align-items: baseline; gap: 10px; margin-top: 6px; flex-wrap: wrap; }}
-.tn-price {{ font-size: 2.1rem; font-weight: 800; color: {TEXT}; line-height: 1; letter-spacing: -0.045em; }}
+  font-weight: 600; font-size: 1rem; letter-spacing: 0; flex: 0 0 auto; }}
+.tn-hero-name {{ font-size: 1.3rem; font-weight: 600; color: {TEXT}; line-height: 1.2; letter-spacing: -0.01em; }}
+.tn-hero-sym {{ color: {MUTED}; font-size: .8rem; margin-top: 4px; }}
+.tn-hero-row {{ display: flex; align-items: baseline; gap: 8px; margin-top: 8px; flex-wrap: wrap; }}
+.tn-price {{ font-size: 2.1rem; font-weight: 600; color: {TEXT}; line-height: 1; letter-spacing: -0.02em; }}
 .tn-cur {{ color: {MUTED}; font-size: .85rem; }}
-.tn-delta {{ font-size: .95rem; font-weight: 700; padding: 0; background: none !important; }}
+.tn-delta {{ font-size: .95rem; font-weight: 500; padding: 0; background: none !important; }}
 .tn-asof {{ color: {MUTED}; font-size: .74rem; margin-top: 8px; }}
 
-.tn-gauge {{ background: {PANEL}; border: none; border-radius: 20px;
-  padding: 18px 14px 18px; text-align: center; }}
-.tn-gauge-verdict {{ font-size: 1.2rem; font-weight: 700; margin-top: -6px; letter-spacing: -0.03em; }}
-.tn-gauge-sub {{ color: {MUTED}; font-size: .76rem; margin-top: 2px; }}
+.tn-gauge {{ background: {PANEL}; border: none; border-radius: 16px;
+  padding: 20px 16px; text-align: center; }}
+.tn-gauge-verdict {{ font-size: 1.2rem; font-weight: 600; margin-top: -6px; letter-spacing: -0.01em; }}
+.tn-gauge-sub {{ color: {MUTED}; font-size: .76rem; margin-top: 4px; }}
 
-.tn-wl {{ background: {PANEL}; border: none; border-radius: 20px; overflow: hidden; }}
-.tn-wl-head {{ padding: 14px 16px 6px; font-size: .78rem; font-weight: 600; color: {MUTED};
-  letter-spacing: -0.01em; }}
+.tn-wl {{ background: {PANEL}; border: none; border-radius: 16px; overflow: hidden; }}
+.tn-wl-head {{ padding: 16px 16px 8px; font-size: .78rem; font-weight: 500; color: {MUTED};
+  letter-spacing: 0; }}
 .tn-wl-row {{ display: grid; grid-template-columns: 1fr auto auto; align-items: center;
-  gap: 10px; padding: 10px 16px; border-top: none; }}
+  gap: 12px; padding: 12px 16px; border-top: none; transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1); }}
 a.tn-wl-row {{ color: inherit; text-decoration: none; cursor: pointer; }}
 a.tn-wl-row:focus-visible {{ outline: 2px solid {BLUE}; outline-offset: -2px; }}
 .tn-wl-row:hover {{ background: {PANEL2}; }}
-.tn-wl-sym {{ font-weight: 600; color: {TEXT}; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
-.tn-wl-last {{ font-family: {_NUM_FONT}; color: {TEXT}; font-size: .86rem; font-weight: 600; white-space: nowrap; }}
-.tn-wl-chg {{ font-family: {_NUM_FONT}; font-size: .84rem; font-weight: 600; text-align: right; white-space: nowrap; }}
+.tn-wl-sym {{ font-weight: 500; color: {TEXT}; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+.tn-wl-last {{ font-family: {_NUM_FONT}; color: {TEXT}; font-size: .86rem; font-weight: 500; white-space: nowrap; }}
+.tn-wl-chg {{ font-family: {_NUM_FONT}; font-size: .84rem; font-weight: 500; text-align: right; white-space: nowrap; }}
 .tn-spark {{ display: block; }}
 
-.tn-sec {{ border-left: none; padding-left: 0; margin: 22px 0 10px; }}
-.tn-sec span {{ font-size: 1rem; font-weight: 700; color: {TEXT}; letter-spacing: -0.03em; }}
+.tn-sec {{ border-left: none; padding-left: 0; margin: 32px 0 12px; }}
+.tn-sec span {{ font-size: 1rem; font-weight: 600; color: {TEXT}; letter-spacing: 0; }}
 
-.tn-sl {{ background: {PANEL}; border: none; border-radius: 20px; overflow: hidden;
-  margin-bottom: 14px; padding-bottom: 6px; }}
+.tn-sl {{ background: {PANEL}; border: none; border-radius: 16px; overflow: hidden;
+  margin-bottom: 16px; padding-bottom: 8px; }}
 .tn-sl-head {{ display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
-  padding: 18px 20px 8px; }}
-.tn-sl-head b {{ font-size: 1.05rem; font-weight: 700; color: {TEXT}; letter-spacing: -0.03em; }}
+  padding: 20px 20px 8px; }}
+.tn-sl-head b {{ font-size: 1.05rem; font-weight: 600; color: {TEXT}; letter-spacing: -0.01em; }}
 .tn-sl-head span {{ font-size: .78rem; color: {MUTED}; text-align: right; }}
 .tn-sl-row {{ display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center;
-  gap: 14px; padding: 11px 20px; }}
-a.tn-sl-row {{ color: inherit; text-decoration: none !important; cursor: pointer; transition: background .12s; }}
+  gap: 12px; padding: 12px 20px; }}
+a.tn-sl-row {{ color: inherit; text-decoration: none !important; cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1); }}
 a.tn-sl-row:hover {{ background: {PANEL2}; }}
 a.tn-sl-row:focus-visible {{ outline: 2px solid {BLUE}; outline-offset: -2px; }}
 .tn-sl-ava {{ width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center;
-  justify-content: center; color: #fff; font-weight: 700; font-size: 1rem; }}
-.tn-sl-main {{ display: flex; flex-direction: column; gap: 3px; min-width: 0; }}
-.tn-sl-name {{ font-size: 1rem; font-weight: 600; color: {TEXT}; letter-spacing: -0.02em;
+  justify-content: center; color: #fff; font-weight: 600; font-size: 1rem; }}
+.tn-sl-main {{ display: flex; flex-direction: column; gap: 4px; min-width: 0; }}
+.tn-sl-name {{ font-size: 1rem; font-weight: 500; color: {TEXT}; letter-spacing: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
-.tn-sl-sub {{ display: flex; align-items: center; gap: 6px; min-width: 0; font-size: .78rem; color: {MUTED};
+.tn-sl-sub {{ display: flex; align-items: center; gap: 8px; min-width: 0; font-size: .78rem; color: {MUTED};
   white-space: nowrap; overflow: hidden; }}
-.tn-sl-tk {{ font-weight: 600; }}
-.tn-sl-chip {{ flex: none; padding: 2px 8px; border-radius: 8px; background: {PANEL2};
-  border: none; font-size: .7rem; font-weight: 600; }}
+.tn-sl-tk {{ font-weight: 500; }}
+.tn-sl-chip {{ flex: none; padding: 2px 8px; border-radius: 6px; background: {PANEL2};
+  border: none; font-size: .7rem; font-weight: 500; }}
 .tn-sl-memo {{ overflow: hidden; text-overflow: ellipsis; }}
-.tn-sl-side {{ display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }}
-.tn-sl-val {{ font-size: 1rem; font-weight: 700; color: {TEXT}; font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em; white-space: nowrap; }}
-.tn-sl-delta {{ font-size: .84rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }}
-.tn-sl-empty {{ padding: 22px 20px; color: {MUTED}; font-size: .86rem; text-align: center; }}
+.tn-sl-side {{ display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }}
+.tn-sl-val {{ font-size: 1rem; font-weight: 500; color: {TEXT}; font-variant-numeric: tabular-nums;
+  letter-spacing: 0; white-space: nowrap; }}
+.tn-sl-delta {{ font-size: .84rem; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }}
+.tn-sl-empty {{ padding: 24px 20px; color: {MUTED}; font-size: .86rem; text-align: center; }}
 .tn-sl-body {{ max-height: 420px; overflow-y: auto; }}
-.tn-h {{ display: flex; flex-direction: column; gap: 3px; margin: 30px 0 12px; }}
-.tn-h-title {{ font-size: 1.3rem; font-weight: 700; color: {TEXT}; letter-spacing: -0.035em; }}
+.tn-h {{ display: flex; flex-direction: column; gap: 4px; margin: 32px 0 12px; }}
+.tn-h-title {{ font-size: 1.3rem; font-weight: 600; color: {TEXT}; letter-spacing: -0.01em; }}
 .tn-h-sub {{ font-size: .8rem; color: {MUTED}; }}
 
 .tn-etf-rets {{ display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }}
 .tn-etf-chip {{ flex: 1 1 92px; background: {PANEL}; border: none;
-  border-radius: 16px; padding: 12px 14px; }}
-.tn-etf-chip span {{ display: block; color: {MUTED}; font-size: .72rem; font-weight: 600; }}
-.tn-etf-chip b {{ font-size: 1.05rem; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }}
-.tn-hold {{ background: {PANEL}; border: none; border-radius: 20px; padding: 6px 16px 10px; }}
-.tn-hold-head {{ padding: 10px 0 4px; color: {MUTED}; font-size: .78rem; font-weight: 600; }}
+  border-radius: 12px; padding: 12px 16px; }}
+.tn-etf-chip span {{ display: block; color: {MUTED}; font-size: .72rem; font-weight: 500; }}
+.tn-etf-chip b {{ font-size: 1.05rem; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }}
+.tn-hold {{ background: {PANEL}; border: none; border-radius: 16px; padding: 8px 16px 12px; }}
+.tn-hold-head {{ padding: 12px 0 4px; color: {MUTED}; font-size: .78rem; font-weight: 500; }}
 .tn-hold-row {{ display: grid; grid-template-columns: minmax(0,1.1fr) 64px minmax(72px,1fr);
-  gap: 8px; align-items: center; padding: 7px 0; border-top: none; }}
-.tn-hold-name {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: {TEXT}; }}
+  gap: 8px; align-items: center; padding: 8px 0; border-top: none; }}
+.tn-hold-name {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: {TEXT}; }}
 .tn-hold-pct {{ text-align: right; font-variant-numeric: tabular-nums; color: {TEXT}; font-size: .82rem; }}
 .tn-hold-track {{ height: 6px; border-radius: 99px; background: {PANEL2}; overflow: hidden; }}
 .tn-hold-bar {{ height: 100%; border-radius: 99px; background: {BLUE}; }}
@@ -1055,30 +1063,30 @@ footer {{ display: none !important; }}
   div[style*="min-width:150px"] {{ min-width: 46% !important; }}
   div[style*="min-width:104px"] {{ min-width: 44% !important; }}
   .tn-tape {{ font-size: 0.7rem; }}
-  .block-container {{ padding-top: 1.1rem; padding-left: .7rem; padding-right: .7rem;
-                      padding-bottom: 1.6rem; }}
+  .block-container {{ padding-top: 16px; padding-left: 12px; padding-right: 12px;
+                      padding-bottom: 24px; }}
   h1 {{ font-size: 1.45rem !important; }}
   h2, h3 {{ font-size: 1.1rem !important; }}
-  .tn-hero {{ gap: 12px; margin: 2px 0 12px; }}
-  .tn-badge {{ width: 46px; height: 46px; font-size: .95rem; }}
+  .tn-hero {{ gap: 12px; margin: 0 0 12px; }}
+  .tn-badge {{ width: 48px; height: 48px; font-size: .95rem; }}
   .tn-hero-name {{ font-size: 1.15rem; }}
   .tn-price {{ font-size: 1.65rem; }}
-  .tn-gauge {{ padding: 12px 10px 14px; }}
+  .tn-gauge {{ padding: 12px 12px 16px; }}
   .tn-wl-row {{ grid-template-columns: 1fr auto auto; gap: 8px; }}
   .tn-wl-spark {{ display: none; }}
-  [data-testid="stMetric"] {{ padding: 11px 14px 10px !important; border-radius: 16px; }}
+  [data-testid="stMetric"] {{ padding: 12px 16px !important; border-radius: 12px; }}
   [data-testid="stMetricValue"] {{ font-size: 1.25rem !important; }}
   [data-testid="stMetricLabel"] p {{ font-size: .72rem !important; }}
   [data-testid="stMetricDelta"] {{ font-size: .78rem !important; }}
-  [data-testid="stVerticalBlock"] {{ gap: .6rem !important; }}
-  [data-testid="stHorizontalBlock"] {{ gap: .6rem !important; }}
-  .stTabs [data-baseweb="tab"] {{ padding: 7px 10px; font-size: .84rem; }}
+  [data-testid="stVerticalBlock"] {{ gap: 8px !important; }}
+  [data-testid="stHorizontalBlock"] {{ gap: 8px !important; }}
+  .stTabs [data-baseweb="tab"] {{ padding: 8px 12px; font-size: .84rem; }}
   .tn-etf-rets {{ gap: 6px; }}
   .tn-hold-row {{ grid-template-columns: minmax(0,1fr) 58px; }}
   .tn-hold-track {{ display: none; }}
-  .tn-sl-row {{ grid-template-columns: 36px minmax(0, 1fr) auto; gap: 10px; padding: 10px 14px; }}
+  .tn-sl-row {{ grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; padding: 12px 16px; }}
   .tn-sl-ava {{ width: 36px; height: 36px; font-size: .9rem; }}
-  .tn-sl-head {{ padding: 14px 14px 6px; }}
+  .tn-sl-head {{ padding: 16px 16px 8px; }}
   .tn-sl-memo {{ display: none; }}
 }}
 
@@ -1091,10 +1099,10 @@ footer {{ display: none !important; }}
 
 @media (max-width: 430px) {{
   [data-testid="stMetricValue"] {{ font-size: 1.12rem !important; }}
-  [data-testid="stMetric"] {{ padding: 9px 11px 8px !important; }}
+  [data-testid="stMetric"] {{ padding: 8px 12px !important; }}
   .tn-price {{ font-size: 1.45rem; }}
   .tn-badge {{ width: 40px; height: 40px; font-size: .85rem; }}
-  .block-container {{ padding-left: .55rem; padding-right: .55rem; }}
+  .block-container {{ padding-left: 8px; padding-right: 8px; }}
 }}
 </style>
 """
@@ -1143,7 +1151,7 @@ def orderbook_ladder_html(bids, asks, *, prev_close=None, price=None,
     rows = [_row(p, q, "ask") for p, q in sorted(asks, key=lambda x: -x[0])]
     if price:
         rows.append(f"<tr><td></td><td style='text-align:center;border:1px solid #e5e8ee55;"
-                    f"border-radius:6px;padding:2px;font-family:{_NUM_FONT};font-weight:700;"
+                    f"border-radius:6px;padding:2px;font-family:{_NUM_FONT};font-weight:600;"
                     f"font-size:13px'>{float(price):,.0f}{_pct(float(price))}</td><td></td></tr>")
     rows += [_row(p, q, "bid") for p, q in bids]
 
@@ -1287,8 +1295,7 @@ def etf_score_html(score, group_name: str = "", low_confidence: bool = False) ->
 
 
 # ── 기업 판단 요약 카드 (순수) ─────────────────────────────────────────────────
-_VERDICT_STYLE = {"양호": (GREEN, "🟢"), "선별 관찰": (AMBER, "🟡"),
-                  "주의 우선": (RED, "🔴"), "데이터 확인 필요": (MUTED, "⚪")}
+_VERDICT_STYLE = {"양호": GREEN, "선별 관찰": AMBER, "주의 우선": RED, "데이터 확인 필요": MUTED}
 
 
 def analysis_card_html(verdict: str, positives: list, risks: list,
@@ -1297,7 +1304,7 @@ def analysis_card_html(verdict: str, positives: list, risks: list,
 
     표시·참고용(매매신호 아님). 순수 HTML — 반응형(flex-wrap·컬럼 min-width).
     """
-    col, icon = _VERDICT_STYLE.get(verdict, (MUTED, "⚪"))
+    col = _VERDICT_STYLE.get(verdict, MUTED)
 
     def _items(items, mark, mcol, empty):
         if not items:
@@ -1316,12 +1323,12 @@ def analysis_card_html(verdict: str, positives: list, risks: list,
     footer = (f'<div style="margin-top:10px;padding-top:9px;border-top:1px solid {BORDER}">'
               f'<span style="color:{MUTED};font-size:0.72rem;margin-right:6px">다음 확인</span>'
               f'{chips}</div>' if chips else "")
-    return f'''<div style="background:{PANEL};border:none;border-left:4px solid {col};
-  border-radius:20px;padding:16px 18px">
-  <div style="display:flex;gap:22px;flex-wrap:wrap">
+    return f'''<div style="background:{PANEL};border:none;
+  border-radius:16px;padding:16px 20px">
+  <div style="display:flex;gap:24px;flex-wrap:wrap">
     <div style="flex:0 0 170px;min-width:150px;display:flex;flex-direction:column;justify-content:center">
-      <div style="color:{MUTED};font-size:0.72rem;letter-spacing:0.06em">종합 판단</div>
-      <div style="font-size:1.35rem;font-weight:700;color:{col};margin-top:2px">{icon} {verdict}</div>
+      <div style="color:{MUTED};font-size:0.72rem">종합 판단</div>
+      <div style="font-size:1.35rem;font-weight:600;color:{col};margin-top:4px">{verdict}</div>
       <div style="color:{MUTED};font-size:0.7rem;margin-top:4px">표시·참고용 · 매매신호 아님</div>
     </div>
     <div style="flex:1;min-width:220px">
@@ -1348,10 +1355,10 @@ def market_temp_html(score, sub: str = "", phase_line: str = "",
                      spark: list | None = None) -> str:
     """시장 온도계 카드 — 역발상 종합(−1 과열 ↔ +1 기회) + 이력 스파크. 표시·참고용."""
     if score is None:
-        return (f'<div style="padding:12px 14px;background:{PANEL};border:none;'
-                f'border-radius:20px;text-align:center;color:{MUTED}">'
-                f'🌡️ 시장 온도계 — 재료 부족</div>')
-    inner = rating_gauge_html(score, sub=sub, title="🌡️ 시장 온도계 (역발상)",
+        return (f'<div style="padding:12px 16px;background:{PANEL};border:none;'
+                f'border-radius:16px;text-align:center;color:{MUTED}">'
+                f'시장 온도계 — 재료 부족</div>')
+    inner = rating_gauge_html(score, sub=sub, title="시장 온도계 (역발상)",
                               end_labels=("과열", "기회"), zones=_TEMP_ZONES,
                               boxed=False)                      # 카드가 박스 — 이중 박스 방지
     sp = ""
@@ -1380,7 +1387,7 @@ def valuation_strip_html(v: dict) -> str:
     def cell(label, val, extra="", col=TEXT):
         return (f'<div style="flex:1;min-width:150px;padding:4px 10px">'
                 f'<div style="color:{MUTED};font-size:0.72rem">{label}</div>'
-                f'<div style="font-size:1.35rem;font-weight:700;color:{col};'
+                f'<div style="font-size:1.35rem;font-weight:600;color:{col};'
                 f'font-family:{_NUM_FONT}">{val}</div>{extra}</div>')
 
     chip = ""

@@ -1150,7 +1150,7 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
     hcols[5].metric("열린 질문", f"{health.get('open_question_count', 0)}")
 
     merge_log = build_merge_log(pages_all, limit=30)
-    with st.expander(f"🔀 최근 병합 이력 · {len(merge_log)}건", expanded=False):
+    with st.expander(f"최근 병합 이력 · {len(merge_log)}건", expanded=False):
         if not merge_log:
             st.caption("아직 병합된 문서가 없습니다.")
         for item in merge_log:

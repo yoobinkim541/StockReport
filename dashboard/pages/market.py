@@ -41,7 +41,7 @@ def _news_line(item: dict) -> str:
 
 
 def _calendar_section():
-    st.subheader("📅 경제 일정")
+    st.subheader("경제 일정")
     from providers.econ_calendar import KST
     today = datetime.now(KST).date()
     monday = today - timedelta(days=today.weekday())
@@ -96,7 +96,7 @@ def _wsb_card(hours: int):
     s = (ss or {}).get("summary")
     if not s:
         return
-    with st.expander(f"🗣️ 레딧/WSB 심리 — {str(s.get('published_at'))[:10]} "
+    with st.expander(f"레딧/WSB 심리 — {str(s.get('published_at'))[:10]} "
                      f"(주인공: {' · '.join(s.get('top_tickers', [])[:4]) or '—'})", expanded=False):
         if s.get("mood_bullets"):
             st.markdown("**🔥 전체 시장 심리**")
@@ -116,7 +116,7 @@ def _wsb_card(hours: int):
 
 
 def _news_section():
-    st.subheader("🗞️ 수집 뉴스 — 출처별 · 중요도순")
+    st.subheader("수집 뉴스 — 출처별 · 중요도순")
     _health_banner()
     ticker = st.session_state.get("ticker", "MSFT")
     c_hours, c_only = st.columns([3, 2], vertical_alignment="center")

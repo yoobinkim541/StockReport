@@ -33,19 +33,19 @@ _ACTION_LABEL = {"delete": "삭제", "merge": "병합", "split": "분할"}
 def render():
     st.markdown(
         """
-        <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding:2px 0 10px;border-bottom:1px solid rgba(148,163,184,.18);margin-bottom:14px;">
+        <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding:0 0 12px;border-bottom:1px solid var(--tn-border);margin-bottom:16px;">
           <div>
-            <div style="color:rgba(148,163,184,.92);font-size:.82rem;text-transform:uppercase;letter-spacing:.08em;margin-bottom:2px;">shared-memory knowledge base</div>
-            <h1 style="margin:0;font-size:1.55rem;line-height:1.15;letter-spacing:0;">AI 위키</h1>
+            <div style="color:var(--tn-muted);font-size:.82rem;margin-bottom:4px;">공유 기억 지식베이스</div>
+            <h1 style="margin:0;font-size:1.55rem;line-height:1.15;letter-spacing:-0.01em;">AI 위키</h1>
           </div>
-          <span style="color:rgba(148,163,184,.92);font-size:.82rem;">대화와 메모를 승격해 챗봇이 다시 읽는 정리층입니다.</span>
+          <span style="color:var(--tn-muted);font-size:.82rem;">대화와 메모를 승격해 챗봇이 다시 읽는 정리층입니다</span>
         </div>
         """,
         unsafe_allow_html=True,
     )
     proposals = _pending_curation()
     if proposals:
-        st.info(f"🛠 AI 큐레이션 제안 {len(proposals)}건이 승인을 기다립니다 — **관리** 구역에서 적용하거나 거부하세요.")
+        st.info(f"AI 큐레이션 제안 {len(proposals)}건이 승인을 기다립니다 — **관리** 구역에서 적용하거나 거부하세요.")
 
     section = _section_control()
     if section == "인사이트":
@@ -232,7 +232,7 @@ def _pending_curation_section(proposals: list[dict]) -> None:
     """AI 자동 큐레이션이 제안한 삭제·병합·분할 — 사용자 승인 전엔 실행되지 않는다."""
     if not proposals:
         return
-    st.markdown(f"##### 🛠 승인 대기 큐레이션 제안 {len(proposals)}건")
+    st.markdown(f"##### 승인 대기 큐레이션 제안 {len(proposals)}건")
     st.caption("AI 가 제안한 파괴적 변경입니다. 적용 전까지 위키는 바뀌지 않습니다.")
     for prop in proposals:
         plan = prop.get("plan") or {}

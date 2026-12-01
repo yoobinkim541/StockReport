@@ -368,7 +368,7 @@ def test_valuation_gauge_html():
     """가치평가 게이지 — 라벨 체계(고평가/저평가)·타이틀·verdict 존."""
     h = theme.valuation_gauge_html(0.7, sub="PEG 0.9 · 목표가 +25%")
     assert "저평가" in h and "고평가" in h                  # 끝 라벨
-    assert "⚖️ 가치평가" in h and "PEG 0.9" in h
+    assert "가치평가" in h and "PEG 0.9" in h
     assert "크게 저평가" in h                               # +0.7 → 최상위 존 verdict
     assert "크게 고평가" in theme.valuation_gauge_html(-0.9)
     assert "적정 수준" in theme.valuation_gauge_html(0.0)

@@ -153,7 +153,7 @@ def _ai_briefing_card():
     b = cached.ai_briefing()
     if not b:
         return
-    with st.expander(f"🌅 AI 브리핑 — {b.get('summary', '')[:60]}", expanded=False):
+    with st.expander(f"AI 브리핑 — {b.get('summary', '')[:60]}", expanded=False):
         st.markdown(f"**{b.get('summary', '')}**")
         c1, c2 = st.columns(2)
         with c1:
@@ -196,7 +196,7 @@ def _market_detail_control() -> bool:
 
 def _market_bar(load_details: bool = False):
     """시장 지표 — 공포·탐욕지수 + 지수 RSI + S&P500 밸류에이션 (경량 캐시)."""
-    st.markdown("#### 📊 시장 지표")
+    st.markdown("#### 시장 지표")
     if not load_details:
         st.info("상세 시장 데이터는 **상세 시장 데이터 불러오기**를 눌렀을 때 조회됩니다.")
         return
@@ -255,7 +255,7 @@ def _macro_row(load_details: bool = False):
     카드는 순수 HTML(콜백 없음) → `?tk=<티커>` 앵커로 이동(app.py 가 쿼리파라미터 소비).
     별도 버튼 행 불필요.
     """
-    st.markdown("#### 🌐 매크로 자산")
+    st.markdown("#### 매크로 자산")
     if not load_details:
         st.caption("상세 시장 데이터 로드 후 환율·금·비트코인·유가·금리 카드가 표시됩니다.")
         return
@@ -306,7 +306,7 @@ def _kst_label(value) -> str:
 @st.fragment
 def _market_map():
     """시장 맵 3종(S&P500·코스피200·러셀2000) — 시총 크기·등락 색 + 타일 클릭→종목분석."""
-    st.markdown("#### 🗺️ 시장 맵")
+    st.markdown("#### 시장 맵")
     which = st.segmented_control("시장", list(_MAPS), default="S&P 500",
                                  label_visibility="collapsed", key="_map_kind") or "S&P 500"
     loader, note = _MAPS[which]
@@ -316,7 +316,7 @@ def _market_map():
     freshness = _map_status_label(status.get("freshness"), "없음")
     source = _map_status_label(status.get("source"))
     asof = _kst_label(status.get("asof")) or "기준 시각 미상"
-    st.caption("타일 크기 = 시가총액 · 색 = 당일 등락(🟩상승 / 🟥하락) · "
+    st.caption("타일 크기 = 시가총액 · 색 = 당일 등락(빨강 상승 / 파랑 하락) · "
                f"**타일 클릭 → 종목 분석** · {note} · 출처 {source} · "
                f"신선도 {freshness} · {asof}")
     if not rows:

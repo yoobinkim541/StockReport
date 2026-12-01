@@ -18,7 +18,7 @@ import streamlit as st
 import ticker_names  # 종목명 resolver (검색·표시 — 루트 모듈, sys.path 세팅 이후)
 from dashboard import auth, cached, theme
 
-st.set_page_config(page_title="퀀트 터미널", page_icon="📊", layout="wide")
+st.set_page_config(page_title="퀀트 터미널", page_icon=":material/monitoring:", layout="wide")
 
 # 테마 모드 — 세션 값 tn_light(위젯 키 아님)가 기준. 세션에 없을 때만 쿠키(지난 방문 선택)에서 복원.
 # 예전엔 토글 위젯 키가 곧 tn_light 였다. 토글이 등록되기 전에 끝난 런(예외·st.stop)이 있으면
@@ -41,23 +41,24 @@ st.iframe(
 from dashboard.pages import ai_console, ai_wiki, chart_full, home, kr_etf, market, paper, portfolio, research, watchlist
 from dashboard.pages import ticker as ticker_pg
 
-_home_pg = st.Page(home.render, title="홈", icon="🏠", url_path="home", default=True)
-_portfolio_pg = st.Page(portfolio.render, title="포트폴리오", icon="💼", url_path="portfolio")
-_ticker_pg = st.Page(ticker_pg.render, title="종목 분석", icon="🔍", url_path="ticker")
-_kr_etf_pg = st.Page(kr_etf.render, title="국내 ETF", icon="🇰🇷", url_path="kr-etf")
-_market_pg = st.Page(market.render, title="시장·캘린더", icon="🗓️", url_path="market")
-_paper_pg = st.Page(paper.render, title="모의투자", icon="🧪", url_path="paper")
-_research_pg = st.Page(research.render, title="리서치", icon="🔬", url_path="research")
-_agent_pg = st.Page(ai_console.render, title="AI 콘솔", icon="🧠", url_path="agent")
-_chart_pg = st.Page(chart_full.render, title="차트 풀뷰", icon="🖥️", url_path="chart")
-_watchlist_pg = st.Page(watchlist.render, title="관심종목", icon="⭐", url_path="watchlist")
+_home_pg = st.Page(home.render, title="홈", icon=":material/home:", url_path="home", default=True)
+_portfolio_pg = st.Page(portfolio.render, title="포트폴리오", icon=":material/account_balance_wallet:",
+                        url_path="portfolio")
+_ticker_pg = st.Page(ticker_pg.render, title="종목 분석", icon=":material/search:", url_path="ticker")
+_kr_etf_pg = st.Page(kr_etf.render, title="국내 ETF", icon=":material/stacked_line_chart:", url_path="kr-etf")
+_market_pg = st.Page(market.render, title="시장·캘린더", icon=":material/calendar_month:", url_path="market")
+_paper_pg = st.Page(paper.render, title="모의투자", icon=":material/science:", url_path="paper")
+_research_pg = st.Page(research.render, title="리서치", icon=":material/query_stats:", url_path="research")
+_agent_pg = st.Page(ai_console.render, title="AI 콘솔", icon=":material/smart_toy:", url_path="agent")
+_chart_pg = st.Page(chart_full.render, title="차트 풀뷰", icon=":material/candlestick_chart:", url_path="chart")
+_watchlist_pg = st.Page(watchlist.render, title="관심종목", icon=":material/star:", url_path="watchlist")
 
 # 홈 보유표 행 클릭 → 종목 분석 자동 이동용 (switch_page 는 StreamlitPage 객체 필요)
 st.session_state["_ticker_page"] = _ticker_pg
 st.session_state["_kr_etf_page"] = _kr_etf_pg
 st.session_state["_chart_page"] = _chart_pg          # ⛶ 전체화면 풀차트 왕복용
 st.session_state["_portfolio_page"] = _portfolio_pg  # 홈 → 포트폴리오 전체 보기 링크
-_wiki_pg = st.Page(ai_wiki.render, title="AI 위키", icon="🗂️", url_path="wiki")
+_wiki_pg = st.Page(ai_wiki.render, title="AI 위키", icon=":material/menu_book:", url_path="wiki")
 st.session_state["_wiki_page"] = _wiki_pg        # AI 콘솔 위키 카드 → 위키 페이지 이동용
 
 _pages = [_home_pg, _portfolio_pg, _watchlist_pg, _ticker_pg, _kr_etf_pg, _chart_pg,
@@ -133,7 +134,7 @@ with st.sidebar:
                 st.session_state["_tsel_sync"] = _tk
         else:
             st.warning("종목을 찾지 못했습니다 — 티커(예: BRK-B)로 입력해 주세요")
-    if st.button("🔄 새로고침", width="stretch", help="캐시 비우고 다시 불러오기"):
+    if st.button("새로고침", icon=":material/refresh:", width="stretch", help="캐시 비우고 다시 불러오기"):
         cached.clear_dashboard_refresh_caches()
         # 공통 마퀴·시장 맵은 stale snapshot을 첫 렌더에서 그대로 쓰지만,
         # 사용자가 명시적으로 새로고침한 경우에만 live 보강을 허용한다.
@@ -144,12 +145,12 @@ with st.sidebar:
             st.session_state.pop(_k, None)
         st.rerun()
     _lc, _tc = st.columns([1, 1.1], vertical_alignment="center")
-    _lc.caption(f"⏱ {datetime.now().strftime('%m/%d %H:%M')} · 캐시 15~60분")
-    # ☀️/🌙 테마 토글 — 위젯 값은 on_change 로 tn_light 에 옮긴다(다음 런 최상단 inject·쿠키가 읽음).
+    _lc.caption(f"{datetime.now().strftime('%m/%d %H:%M')} 기준 · 캐시 15~60분")
+    # 라이트/다크 테마 토글 — 위젯 값은 on_change 로 tn_light 에 옮긴다(다음 런 최상단 inject·쿠키가 읽음).
     def _sync_theme():
         st.session_state["tn_light"] = bool(st.session_state["_tn_light_toggle"])
 
-    _tc.toggle("☀️ 라이트" if st.session_state["tn_light"] else "🌙 다크",
+    _tc.toggle("라이트 모드",
                value=st.session_state["tn_light"], key="_tn_light_toggle", on_change=_sync_theme,
                help="라이트/다크 모드 전환 (선택은 이 브라우저에 기억)")
 
@@ -174,7 +175,7 @@ with st.sidebar:
     if _pg:
         st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
         theme.render(theme.paper_rail_html(_pg))
-        if st.button("🧪 모의투자 상세", width="stretch", key="_paper_btn",
+        if st.button("모의투자 상세", icon=":material/science:", width="stretch", key="_paper_btn",
                      help="계좌 현황·순자산 곡선·판단근거 원장"):
             st.session_state["_nav_to_paper"] = True   # 페이지 객체 생성 후 switch (아래)
 
@@ -184,7 +185,7 @@ with st.sidebar:
     st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
     if st.session_state.get("_show_accum_rail", False):
         _accum.sidebar_rail()
-    elif st.button("💰 모으기 레일 열기", width="stretch", key="_show_accum_rail_btn",
+    elif st.button("모으기 레일 열기", icon=":material/savings:", width="stretch", key="_show_accum_rail_btn",
                    help="주식 모으기 계획을 요청할 때만 상세 가격·시장 데이터를 조회합니다"):
         st.session_state["_show_accum_rail"] = True
         st.rerun()

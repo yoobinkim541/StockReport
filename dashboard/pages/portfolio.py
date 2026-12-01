@@ -61,7 +61,7 @@ def _headline(hist, rows, summary=None):
 def _growth_section(hist):
     """📈 자산 성장 곡선 — TWR(입출금 조정) vs QQQ."""
     g = data.growth_series(hist)
-    st.markdown("##### 📈 자산 성장 — 내 포트(TWR) vs QQQ")
+    st.markdown("##### 자산 성장 — 내 포트(TWR) vs QQQ")
     if not g:
         st.caption("일별 기록 2일 이상 쌓이면 표시됩니다 (매일 23:00 UTC 크론이 적재)")
         return
@@ -151,7 +151,7 @@ def _rebalance_section(rows):
     gaps = (rb or {}).get("gaps") or []
     if not gaps:
         return
-    st.markdown("##### 🎯 리밸런스 갭 — 목표 vs 현재 (목표 설정 종목만)")
+    st.markdown("##### 리밸런스 갭 — 목표 vs 현재 (목표 설정 종목만)")
     g1, g2 = st.columns([1.2, 1], vertical_alignment="center")
     with g1:
         st.plotly_chart(
@@ -191,7 +191,7 @@ def _exposure_section(rows):
     ex = data.exposures(rows)
     if not ex:
         return
-    st.markdown("##### 🏭 노출 분해")
+    st.markdown("##### 노출 분해")
     e1, e2 = st.columns(2)
     with e1:
         st.caption("자산군")
@@ -212,7 +212,7 @@ def _holdings_table(rows):
     if not rows:
         st.info("보유 데이터가 없습니다. 잔고를 동기화한 뒤 다시 열어 주세요.")
         return
-    st.markdown("##### 📋 보유 상세 — 행 클릭 = 종목 분석")
+    st.markdown("##### 보유 상세 — 행 클릭 = 종목 분석")
     from datetime import date as _date
     table = []
     for r in rows:
@@ -335,7 +335,7 @@ def _income_section(rows):
         pass
     if not inc.get("records") and inc.get("est_monthly") is None and not plans:
         return
-    st.markdown("##### 💰 인컴 · 적립 현황")
+    st.markdown("##### 인컴 · 적립 현황")
     _MULT = {"매일": 21.0, "매주": 4.33, "매월": 1.0}
     krw_m = sum(p["amount"] * _MULT.get(p.get("freq"), 1) for p in plans
                 if p.get("currency") == "KRW")

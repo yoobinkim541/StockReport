@@ -572,7 +572,7 @@ def _screening_section(screen: dict, congress: dict) -> None:
         theme.render(_congress_list("많이 판 종목", congress.get("sold") or []))
 
     theme.render(theme.section_label_html("왜 이런 움직임일까?"))
-    if st.button("🧠 스크리닝 해설 생성", key="_watch_screen_explain_btn"):
+    if st.button("스크리닝 해설 생성", key="_watch_screen_explain_btn"):
         st.session_state["_watch_screen_explain_requested"] = True
     if st.session_state.get("_watch_screen_explain_requested"):
         with st.spinner("분석 중…"):
@@ -613,7 +613,7 @@ def _investor_section(hub: dict) -> None:
     _render_comparison_table(hub.get("comparison") or {})
 
     theme.render(theme.section_label_html("공통 패턴 요약"))
-    if st.button("🧠 해설 생성 (최대 20초)", key="_watch_llm_btn"):
+    if st.button("해설 생성 (최대 20초)", key="_watch_llm_btn"):
         st.session_state["_watch_llm_requested"] = True
     if st.session_state.get("_watch_llm_requested"):
         with st.spinner("요약 생성 중…"):

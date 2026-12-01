@@ -239,7 +239,7 @@ def _account_section(surface: str):
                     f"{sl['shares']}주 ({sl['frac']:.0f}%)")
 
     # ── 로직 평가 (정직 verdict — evolution 단일 소스) ─────────────────────────
-    st.markdown("##### 📊 로직 평가")
+    st.markdown("##### 로직 평가")
     ev = cached.learning_evolution(surface)
     v, snap = ev.get("verdict") or {}, ev.get("snapshot") or {}
     if v:
@@ -280,7 +280,7 @@ def _intraday_section(surface: str):
     s, dates = ov.get("summary"), ov.get("dates") or []
     if not s and not dates:
         return                                  # 단기 서브시스템 미가동 — 섹션 자체 숨김
-    st.markdown("##### 🕐 단기 트레이딩 (1분봉)")
+    st.markdown("##### 단기 트레이딩 (1분봉)")
     if s:
         cur = s["currency"]
         badge = "🌑 가상체결" if s["shadow"] else "🧪 모의 집행"
@@ -384,7 +384,7 @@ def _intraday_section(surface: str):
 
 @st.fragment
 def _decisions_section(surface: str):
-    st.markdown("##### 🧾 판단 근거 (편입/퇴출 결정 원장)")
+    st.markdown("##### 판단 근거 (편입/퇴출 결정 원장)")
     st.caption("지우지 않는 원장 — 결정 시점의 근거와, 시간이 지난 뒤 채운 실현 결과")
     d = cached.paper(surface)
     rows = d.get("decisions") or []
