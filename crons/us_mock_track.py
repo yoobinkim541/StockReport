@@ -201,6 +201,20 @@ def _fetch_balance(retries: int | None = None, wait_s: float | None = None,
     return bal, problem
 
 
+def _buy_power(bal: dict) -> float | None:
+    """매수 상한용 주문가능 USD = max(USD 예수금, 원화 통합증거금 포함 주문가능 USD).
+
+    KIS Open API 에 환전 API 가 없고, 통합증거금 주문은 결제일에 자동 환전된다(2026-12-01 모의
+    AAPL 1주 체결로 확인). NAV 에는 넣지 않는다 — 목표 비중은 계속 NAV 기반 예산이 제한하므로
+    통합증거금은 USD 부족·매도 대금 결제 시차를 메우는 결제 수단일 뿐 북을 키우지 않는다.
+    USD 현금 미확인(None)이면 None — 잔고를 모를 때 통합증거금으로 매수 상한을 채우지 않는다.
+    """
+    cash = bal.get("cash_usd")
+    if cash is None:
+        return None
+    return max(float(cash), float(bal.get("integrated_usd") or 0.0))
+
+
 # ★Tier3 구조적 레버리지 슬리브 (모의 한정 라이브 검증) — 게이트 GO shadow 가 신선할 때만
 # NAV 의 (reco_lev − 1) 비율을 2x ETF 로 보유 → 유효 레버리지 ≈ reco_lev.
 # 기본은 shadow: 추천·진단만 남기고 주문/예산에는 반영하지 않는다. paper 모드에서만 mock 주문.
@@ -737,10 +751,12 @@ def main(argv: list[str] | None = None) -> int:
                 logger.warning("KIS 잔고 실패 알림 발송 실패")
             return 1
         positions, cash, nav = bal["positions"], bal["cash_usd"], float(bal["nav"])
-        logger.info("잔고: cash=$%s nav=$%s pos_value=$%s", f"{cash or 0:,.0f}", f"{nav:,.0f}",
-                    f"{bal.get('pos_value') or 0:,.0f}")
+        buy_power = _buy_power(bal)
+        logger.info("잔고: cash=$%s nav=$%s pos_value=$%s 매수가능(통합증거금 포함)=$%s", f"{cash or 0:,.0f}",
+                    f"{nav:,.0f}", f"{bal.get('pos_value') or 0:,.0f}", f"{buy_power or 0:,.0f}")
     else:
         positions, cash, nav = {}, SEED_USD, SEED_USD    # dry-run: 시드 가정 미리보기
+        buy_power = SEED_USD
 
     signals = compute_us_signals()
     sweet_orders = None
@@ -757,7 +773,7 @@ def main(argv: list[str] | None = None) -> int:
         weights = state.get("weights", {})
         prices = {t: float(s.dropna().iloc[-1]) for t, s in closes.items() if t in weights and len(s.dropna())}
         if weights:
-            buy_cash = (cash * CASH_BUFFER) if cash is not None else None   # 주식 경로와 같은 현금 상한
+            buy_cash = (buy_power * CASH_BUFFER) if buy_power is not None else None   # 주식 경로와 같은 현금 상한
             sweet_orders = etf_orders(weights, positions, nav * INVEST, prices, band=REBAL_BAND,
                                       cash=buy_cash, min_cash=MIN_CASH_USD)
             sweet_basis = us_n_basis(state)
@@ -778,8 +794,8 @@ def main(argv: list[str] | None = None) -> int:
         # 보유만 빼면 같은 종목을 신규로 착각해 max_positions 가 과소계상된다.
         sleeve_frac, sleeve_orders = 0.0, []
         stock_cash = None
-        if cash is not None:
-            stock_cash = max(0.0, cash) * min(1.0, max(0.0, CASH_BUFFER))
+        if buy_power is not None:
+            stock_cash = max(0.0, buy_power) * min(1.0, max(0.0, CASH_BUFFER))
             if stock_cash < MIN_CASH_USD:
                 stock_cash = 0.0
         sleeve_mode = leverage_sleeve_mode()

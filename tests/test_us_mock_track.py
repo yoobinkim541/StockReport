@@ -483,6 +483,14 @@ def _ok_balance(nav=250_000.0, cash=250_000.0, positions=None):
             "nav": nav, "fx": 1400.0, "raw": {"rt_cd": "0"}}
 
 
+def test_buy_power_uses_integrated_margin_but_not_unknown_cash():
+    """USD 예수금 0 이어도 원화 통합증거금 주문가능 USD 로 매수 상한을 잡는다(2026-12-01 모의 체결 확인).
+    USD 현금 미확인이면 통합증거금으로 메우지 않는다(fail-closed)."""
+    assert T._buy_power({"cash_usd": 0.0, "integrated_usd": 104_231.84}) == 104_231.84
+    assert T._buy_power({"cash_usd": 5_000.0, "integrated_usd": None}) == 5_000.0
+    assert T._buy_power({"cash_usd": None, "integrated_usd": 104_231.84}) is None
+
+
 def test_fetch_balance_retries_kis_delay_then_succeeds(monkeypatch):
     """2026-11-19 00시: 체결기준현재잔고가 '모의투자 서비스가 지연' 으로 실패 → 그날 리밸런스가
     통째로 빠졌다. 일시 장애는 재조회해서 성공한 잔고를 써야 한다."""

@@ -327,8 +327,8 @@ def usd_cash() -> dict:
     """해외 매수가능금액(VTTS3007R) — USD 현금 실측. ✅ 2026-11-19 라이브 확인.
 
     반환 {ok, cash_usd, integrated_usd, fx, msg}:
-      cash_usd        USD 주문가능금액 + 매도재사용가능금액 — NAV·매수 상한의 현금
-      integrated_usd  원화 통합증거금까지 포함한 주문가능 USD(frcr_ord_psbl_amt1) — 참고용
+      cash_usd        USD 주문가능금액 + 매도재사용가능금액 — NAV 의 현금
+      integrated_usd  원화 통합증거금까지 포함한 주문가능 USD(frcr_ord_psbl_amt1) — 매수 상한용(NAV 제외)
       fx              환율(exrt)
     체결기준현재잔고(VTRP6504R)는 00시대에 '모의투자 서비스가 지연'·환율 미고시로 자주 실패해
     더 쓰지 않는다. 원화는 NAV·매수에 넣지 않는다(USD 기준 NAV — KOREA_MOCK_SEED 와 같은 통화).
@@ -401,8 +401,8 @@ def get_balance() -> dict:
         logger.warning("KIS 모의 USD 현금 미확인(%s) — NAV 결측(보유평가액 $%s 만으로 채우지 않음)",
                        uc.get("msg") or "응답 없음", f"{pos_value:,.0f}")
     elif not cash and (uc.get("integrated_usd") or 0) > 1000:
-        logger.warning("KIS 모의 USD 예수금 0 — 원화 통합증거금($%s)은 NAV·매수에 쓰지 않는다",
-                       f"{uc['integrated_usd']:,.0f}")
+        logger.info("KIS 모의 USD 예수금 0 — 원화 통합증거금($%s)은 매수 상한에만 쓰고 NAV 에는 넣지 않는다",
+                    f"{uc['integrated_usd']:,.0f}")
     return {"ok": True, "positions": positions, "pos_value": pos_value,
             "cash_usd": cash, "nav": nav, "integrated_usd": uc.get("integrated_usd"),
             "fx": uc.get("fx"), "cash_error": uc.get("msg"), "raw": res}
