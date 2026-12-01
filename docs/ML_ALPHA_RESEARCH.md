@@ -95,16 +95,42 @@
    13년 내내 이어지지는 않았다.
 3. 표본 가중치(시간 감쇠·고유도)는 효과 없음, 짧은 학습창은 오히려 악화.
 4. 신경망은 같은 데이터에서 GBDT 의 절반 수준. 운영에 torch 를 넣지 않는다.
-5. 운영 게이트 기준(라벨 QQQ 초과, 최근 4개 연도 WF)으로 다시 재면 알파 엔진은 IC +0.017(기준선 −0.017)이지만
-   상위10% 북이 QQQ 대비 −0.38% 라 **게이트 미통과 → shadow**.
+5. 운영 게이트 기준(라벨 QQQ 초과, 최근 4개 연도 WF)으로 다시 재면 논문 팩터 XGB 는 IC +0.017(기준선 −0.017)이지만
+   상위10% 북이 QQQ 대비 −0.38% 라 게이트 미통과.
+
+### 게이트 재현 (`experiment gate`, 후보 7개 · 규칙은 실행 전 고정)
+
+운영 게이트(`recommendation_gate`)를 같은 증거 코드(`ranker._wf_evidence`)로 두 구간에서 잰다.
+gate = 최근 4년 4블록(2022-11~2026-10, 운영이 실제로 보는 구간), pre = 2012~2021 연 단위 10블록.
+선택 규칙: gate 통과 ∧ pre 에서 `ic_improvement`·`cost_adjusted_excess` 통과, 여럿이면 pre IC 최고.
+앙상블은 동일가중 순위 평균만(가중치 튜닝 없음). gate 구간은 이미 본 홀드아웃과 겹친다 — 그래서 pre 조건을 함께 건다.
+
+| 후보 | gate IC | gate 상위10% − 비용 | gate clean 순초과 | gate 판정 | pre IC | pre 판정 |
+|---|---|---|---|---|---|---|
+| **prod_replica** (운영 피처 · LGBM 랭커) | +0.033 | +0.33% − 0.09% | +0.19% | **통과** | +0.017 | Brier 만 미달 |
+| ens 운영 + 논문 XGB | +0.034 | +0.32% − 0.11% | −0.18% | clean 미달 | +0.029 | 통과 |
+| ens 운영 + 논문·운영 XGB | +0.040 | +0.08% − 0.11% | −0.20% | 비용·clean | +0.032 | Brier |
+| ens 운영 XGB + 논문 XGB | +0.035 | +0.11% − 0.14% | −0.21% | 비용·clean | +0.040 | Brier |
+| XGB 논문+운영 피처 | +0.026 | −0.18% − 0.12% | −0.62% | 비용·clean | +0.049 | Brier |
+| XGB 운영 피처 | +0.033 | +0.14% − 0.14% | +0.00% | 비용 | +0.036 | 비용·Brier·clean |
+| XGB 논문 피처 | +0.017 | −0.38% − 0.11% | −0.82% | 비용·Brier·clean | +0.036 | 비용·clean |
+
+기준선(mom_126d) IC: gate −0.017, pre −0.011. **선택 = prod_replica**: 운영 피처·모델은 그대로 두고
+학습 데이터를 "나스닥100 현재 구성 3년"에서 "S&P500 시점 구성 2005~(편출 포함)"로 바꾼 것.
+앙상블은 IC 는 더 높지만 상위10% 북이 비용·clean 조건을 넘지 못했다. 논문 팩터는 횡단면 IC 를 올리지만
+QQQ 를 이겨야 하는 상위10% 집중 북에서는 운영 피처(대형 모멘텀 쪽) 단독이 낫다 [INFERENCE].
 
 ## 6. 운영 연결 (`ml/alpha/engine.py`)
 
-- 주간 재학습(`crons/weekly_ranker_retrain.py`, 토 03:00 UTC)에 **알파 챌린저** 1줄 추가. 가격 전 구간·재무(28일 초과 시)
-  갱신 → 학습 → `adopt_if_better` (기존 `ranker_gate` 그대로) → `~/reports/ml-cache/alpha_ranker_gate_last.json`.
-  끄기: `RANKER_ALPHA_CHALLENGER_ENABLED=0`. CPU(`ALPHA_XGB_DEVICE`, 기본 cpu).
-- 게이트를 통과해 챔피언이 되면 `rank_today` 가 `meta.engine == "alpha_sp500_pit"` 분기로 하루 1회 점수
-  (`alpha_scores.parquet`, 최근 40일 가격 증분 갱신)를 만들어 요청 유니버스로 거른다. 나스닥100 중 S&P500 밖 종목은 빠진다.
+- 설정: 운영 피처(`build_stock_features`, p_ 접두사) + 운영과 같은 LGBMRanker, 학습 = S&P500 PIT 패널 2005~.
+  SEC 재무는 쓰지 않는다.
+- 주간 재학습(`crons/weekly_ranker_retrain.py`, 토 03:00 UTC)에 **S&P500 PIT 챌린저** 1줄 추가. 가격 전 구간 갱신 →
+  학습 → `adopt_if_better` (기존 `ranker_gate` 그대로) → `~/reports/ml-cache/alpha_ranker_gate_last.json`.
+  끄기: `RANKER_ALPHA_CHALLENGER_ENABLED=0`.
+- 게이트를 통과하고 챔피언보다 WF IC 가 나쁘지 않으면 챔피언이 된다. 그러면 `rank_today` 가
+  `meta.engine == "alpha_sp500_pit"` 분기로 하루 1회 점수(`alpha_scores.parquet`, 최근 40일 가격 증분 갱신)를
+  만들어 요청 유니버스로 거른다. 나스닥100 중 S&P500 밖 종목은 빠진다.
+- 한계: 게이트 증거는 S&P500 전체 상위10% 북인데 실제 노출은 나스닥100∩S&P500 상위 N 이다(나스닥100 시점 구성 무료 데이터 없음).
 - 점수는 순위 척도(`AlphaModel.rank_scale`) — 보고서에서 %수익으로 표시하지 않는다.
 
 ## 7. 재현
@@ -115,6 +141,8 @@ PYTHONPATH=. .venv-gpu/bin/python -m ml.alpha.experiment dataset
 PYTHONPATH=. .venv-gpu/bin/python -m ml.alpha.experiment cv --set stage1   # stage2, weights --base X
 PYTHONPATH=. .venv-gpu/bin/python -m ml.alpha.experiment wf
 PYTHONPATH=. .venv-gpu/bin/python -m ml.alpha.experiment report
-ALPHA_XGB_DEVICE=cuda python -m ml.alpha.engine --no-refresh   # 운영 게이트 증거만 출력(채택 안 함)
+PYTHONPATH=. .venv-gpu/bin/python -m ml.alpha.experiment prod     # 운영 피처(p_) 캐시
+PYTHONPATH=. .venv-gpu/bin/python -m ml.alpha.experiment gate     # 게이트 재현 → results/gate_set.json
+python -m ml.alpha.engine --no-refresh   # 운영 게이트 증거만 출력(채택 안 함)
 ```
 `.venv-gpu`: torch 2.11+cu128, xgboost 3.2(CUDA), lightgbm. git 밖.

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from ml.alpha import cv, factors, models, panel
+from ml.alpha import cv, engine, factors, models, panel
 
 logger = logging.getLogger(__name__)
 
@@ -51,55 +51,6 @@ def feature_sets(ds: pd.DataFrame) -> dict[str, list[str]]:
         "prod": prod,
         "all+prod": factors.ALL_FEATURES + prod,
     }
-
-
-# ── 운영 피처 복제 ─────────────────────────────────────────────────────────────
-
-def _prod_one(args):
-    ticker, df, market, bench, sector_id, dates = args
-    from ml.data_pipeline import build_stock_features
-    try:
-        f = build_stock_features(ticker, df, market, qqq_close=bench, sector_id=sector_id)
-    except Exception:
-        return ticker, None
-    f = f.reindex(dates)
-    f.index = pd.MultiIndex.from_arrays([f.index, [ticker] * len(f)], names=["date", "ticker"])
-    return ticker, f.astype(np.float32)
-
-
-def build_prod_features(ds: pd.DataFrame, workers: int = 12) -> pd.DataFrame:
-    """운영 랭커 피처(54개, 순위화 없음)를 데이터셋 행에 맞춰 계산. fg_score 는 재현하지 않는다."""
-    from multiprocessing import get_context
-
-    import sp500_meta
-    from ml.data_pipeline import _SECTOR_LABELS, index_multitf_rsi
-    long = pd.read_parquet(panel.PRICES_PATH)
-    long = long.drop_duplicates(["date", "ticker"], keep="last").set_index("date").sort_index()
-    by = dict(tuple(long.groupby("ticker")))
-
-    def adjusted(df: pd.DataFrame) -> pd.DataFrame:
-        k = (df["adj_close"] / df["close"]).fillna(1.0)   # 운영 fetch_prices = auto_adjust=True
-        return pd.DataFrame({"Open": df["open"] * k, "High": df["high"] * k, "Low": df["low"] * k,
-                             "Close": df["adj_close"], "Volume": df["volume"]}).dropna(subset=["Close"])
-
-    qqq = adjusted(by["QQQ"])["Close"]
-    market = pd.DataFrame({"vix": by["^VIX"]["close"]})
-    market = market.join(index_multitf_rsi(qqq), how="outer").ffill(limit=5)
-    sector = {panel.yf_symbol(k): _SECTOR_LABELS.get(v, 0) for k, v in sp500_meta.SECTOR.items()}
-    need = ds.groupby("ticker")["date"].apply(lambda s: pd.DatetimeIndex(s.unique()))
-    jobs = [(t, adjusted(by[t]), market, qqq, sector.get(t, 0), need[t]) for t in need.index if t in by]
-    parts = []
-    with get_context("fork").Pool(workers) as pool:
-        for i, (t, f) in enumerate(pool.imap_unordered(_prod_one, jobs, chunksize=4)):
-            if f is not None:
-                parts.append(f)
-            if i % 100 == 0:
-                logger.info("운영 피처 %d/%d", i, len(jobs))
-    prod = pd.concat(parts)
-    prod.columns = [f"p_{c}" for c in prod.columns]
-    prod = prod.reset_index()
-    prod.to_parquet(PROD_PATH, index=False)
-    return prod
 
 
 def load(with_prod: bool = True) -> pd.DataFrame:
@@ -328,6 +279,71 @@ WF_SET = [
     Config("ens_prod_xgb_allprod", "ens:prod_replica+xgb_allprod_d3", "all"),
 ]
 
+# 4단계 — 운영 게이트(최근 4년 · QQQ 초과 · ranker._wf_evidence)를 그대로 재현해 후보를 판정한다.
+# 이 구간은 이미 본 홀드아웃과 겹치므로 후보·규칙을 실행 전에 고정한다(가중치 튜닝 없음, 동일가중 순위 평균만):
+#   통과 = gate 구간 recommendation_gate 통과 ∧ pre 구간(2012~게이트 시작 전 해, 연 단위 폴드)에서도
+#          ic_improvement·cost_adjusted_excess 통과. 여럿이면 pre 구간 IC 최고.
+GATE_SET = [
+    Config("xgb_all_d3", "xgb", "all", params=dict(D3)),                       # 현 챌린저
+    Config("prod_replica", "lgbm_rank_prod", "prod", "none"),                  # 운영 방식 그대로(PIT 패널)
+    Config("xgb_prod_d3", "xgb", "prod", params=dict(D3)),
+    Config("xgb_allprod_d3", "xgb", "all+prod", params=dict(D3)),              # 한 모델에 두 피처군
+    Config("ens_prod_xgb_all", "ens:prod_replica+xgb_all_d3", "all"),          # 운영 방식 + 논문 팩터
+    Config("ens_prod_xgb_allprod", "ens:prod_replica+xgb_allprod_d3", "all"),
+    Config("ens_xgbprod_xgball", "ens:xgb_prod_d3+xgb_all_d3", "all"),
+]
+GATE_PASS_PRE = ("ic_improvement", "cost_adjusted_excess")
+
+
+def gate_blocks(lab: pd.DataFrame) -> dict[str, list[np.ndarray]]:
+    gate = engine.recent_blocks(lab)
+    years = pd.DatetimeIndex(lab["date"].unique())
+    pre = [np.sort(years[years.year == y].to_numpy()) for y in range(WF_FIRST_YEAR, pd.Timestamp(gate[0][0]).year)]
+    return {"pre": pre, "gate": gate}
+
+
+def run_gate(cfg: Config, lab: pd.DataFrame, sets: dict, blocks: dict) -> dict:
+    from ml.recommendation_validation import recommendation_gate
+    known = all_configs()
+    members = [known[n] for n in cfg.model[4:].split("+")] if cfg.model.startswith("ens:") else [cfg]
+
+    def predict(tr: pd.DataFrame, te: pd.DataFrame) -> np.ndarray:
+        if len(members) == 1:
+            return _fit_predict(cfg, tr, te, sets[cfg.features])
+        ranks = [pd.Series(_fit_predict(m, tr, te, sets[m.features])).groupby(te["date"].to_numpy()).rank(pct=True)
+                 for m in members]
+        return np.nanmean([r.to_numpy() for r in ranks], axis=0)
+
+    out = {"name": cfg.name, "model": cfg.model, "features": cfg.features}
+    for period, bl in blocks.items():
+        m = engine.gate_evidence(lab, bl, predict)
+        base = m.pop("baseline", {}) or {}
+        g = recommendation_gate(m, base)
+        out[period] = {"passed": g["passed"], "reasons": g["reasons"], "checks": g["checks"],
+                       "baseline": base, **{k: v for k, v in m.items() if not isinstance(v, (dict,))}}
+        logger.info("[gate:%s] %-22s IC %+.4f (기준 %+.4f) · 상위10%% %+.2f%% − 비용 %.2f%% · MDD %.3f/%.3f · "
+                    "Brier %.5f/%.5f · clean IC %+.4f 순초과 %+.2f%% → %s", period, cfg.name, m["mean_ic"],
+                    base.get("mean_ic", np.nan), m["top_decile_excess"] * 100, m["transaction_cost"] * 100,
+                    m["mdd"], base.get("mdd", np.nan), m["brier"], base.get("brier", np.nan),
+                    m["clean_mean_ic"], (m["clean_top_decile_excess"] or np.nan) * 100,
+                    "PASS" if g["passed"] else ",".join(g["reasons"]))
+    out["selected_ok"] = bool(out["gate"]["passed"] and all(out["pre"]["checks"].get(c) for c in GATE_PASS_PRE))
+    return out
+
+
+def stage_gate(configs: list[Config]) -> list[dict]:
+    ds = load()
+    sets = feature_sets(ds)
+    lab = engine.labeled(ds)
+    blocks = gate_blocks(lab)
+    res = [run_gate(c, lab, sets, blocks) for c in configs]
+    ok = [r for r in res if r["selected_ok"]]
+    pick = max(ok, key=lambda r: r["pre"]["mean_ic"])["name"] if ok else None
+    (RESULTS / "gate_set.json").write_text(json.dumps({"selected": pick, "n_trials": len(res), "results": res},
+                                                      ensure_ascii=False, indent=1, default=float))
+    logger.info("게이트 재현 선택: %s (후보 %d)", pick, len(res))
+    return res
+
 
 def weight_stage(base: Config) -> list[Config]:
     out = []
@@ -366,7 +382,7 @@ if __name__ == "__main__":
     import argparse
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser()
-    ap.add_argument("stage", choices=["dataset", "prod", "cv", "weights", "holdout", "report", "wf"])
+    ap.add_argument("stage", choices=["dataset", "prod", "cv", "weights", "holdout", "report", "wf", "gate"])
     ap.add_argument("--set", default="stage1", choices=["stage1", "stage2"])
     ap.add_argument("--only", nargs="*", default=None)
     ap.add_argument("--base", default=None)
@@ -375,7 +391,7 @@ if __name__ == "__main__":
     if a.stage == "dataset":
         factors.build_dataset()
     elif a.stage == "prod":
-        build_prod_features(factors.load_dataset())
+        factors.prod_features(factors.load_dataset()).to_parquet(PROD_PATH, index=False)
     elif a.stage == "cv":
         pool = CV_STAGE1 if a.set == "stage1" else CV_STAGE2
         cfgs = [c for c in pool if not a.only or c.name in a.only]
@@ -385,6 +401,8 @@ if __name__ == "__main__":
     elif a.stage == "wf":
         cfgs = [c for c in WF_SET if not a.only or c.name in a.only]
         stage_wf(cfgs, "set" if not a.only else "_".join(a.only)[:60])
+    elif a.stage == "gate":
+        stage_gate([c for c in GATE_SET if not a.only or c.name in a.only])
     elif a.stage == "report":
         report()
     elif a.stage == "holdout":

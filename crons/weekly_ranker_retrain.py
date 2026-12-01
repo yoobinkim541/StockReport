@@ -56,7 +56,7 @@ def main() -> int:
             xgb_eval = evaluate_ranker_backend(ds, backend="xgboost", use_ranker=False, n_folds=3)
             xgb_line = format_backend_evaluation(xgb_eval, champion_wf_ic=mean_ic)
 
-        # S&P500 PIT 패널 알파 챌린저(docs/ML_ALPHA_RESEARCH.md) — 같은 게이트·같은 챔피언 경로로만 채택
+        # S&P500 시점 구성 패널 챌린저(docs/ML_ALPHA_RESEARCH.md) — 같은 게이트·같은 챔피언 경로로만 채택
         alpha_lines: list[str] = []
         if os.getenv("RANKER_ALPHA_CHALLENGER_ENABLED", "1").lower() not in {"0", "false", "no", "off"}:
             try:
@@ -67,7 +67,7 @@ def main() -> int:
                 champ_after = champion_status(MODEL_CACHE) if alpha_adopted else champ_before
                 save_gate_diagnostics(alpha, alpha_engine.DIAG_PATH, adopted=alpha_adopted,
                                       champ_status=champ_after)
-                alpha_lines = ["", "🧪 알파 챌린저 (S&P500 PIT · XGBoost · 논문 피처)",
+                alpha_lines = ["", "🧪 S&P500 PIT 챌린저 (운영 피처 · LightGBM 랭커 · 2005~ 편출 포함)",
                                f"→ {format_adopt_line(alpha_adopted, champ_after)}",
                                *format_validation_lines(alpha)]
             except Exception as exc:

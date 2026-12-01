@@ -46,18 +46,17 @@ def _synthetic_dataset(n_years=7, n_tickers=40, seed=0):
         y = 0.02 * signal + rng.normal(0, 0.05, n_tickers)
         rows.append(pd.DataFrame({
             "date": d, "ticker": [f"T{j:02d}" for j in range(n_tickers)],
-            "t_idx": i * factors.SAMPLE_EVERY, "signal": signal, "y_qqq": y,
+            "t_idx": i * factors.SAMPLE_EVERY, "p_signal": signal, "y_qqq": y,
             "y_rank": pd.Series(y).rank(pct=True).to_numpy() - 0.5,
             "base_mom_126d": rng.normal(0, 0.1, n_tickers), "clean": True}))
     ds = pd.concat(rows, ignore_index=True)
-    for name in factors.ALL_FEATURES:
-        ds[name] = ds["signal"] if name == factors.ALL_FEATURES[0] else rng.uniform(-0.5, 0.5, len(ds))
+    for j in range(5):
+        ds[f"p_noise{j}"] = rng.uniform(-0.5, 0.5, len(ds))
     ds.loc[ds["date"] > dates[-5], ["y_qqq", "y_rank"]] = np.nan   # 라벨 미확정 꼬리
     return ds
 
 
-def test_walk_forward_evidence_has_production_gate_shape(monkeypatch):
-    monkeypatch.setattr(engine, "XGB_PARAMS", {"depth": 2, "n_estimators": 60})
+def test_walk_forward_evidence_has_production_gate_shape():
     wf = engine.walk_forward(_synthetic_dataset())
     assert wf["purged"] is True
     assert wf["n_folds"] == len(wf["fold_ics"]) == engine.WF_FOLDS

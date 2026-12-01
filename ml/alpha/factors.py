@@ -195,6 +195,58 @@ def load_dataset() -> pd.DataFrame:
     return pd.read_parquet(DATASET_PATH)
 
 
+# ── 운영 랭커 피처(ml.data_pipeline.build_stock_features) 를 패널 행에 맞춰 ─────────────
+
+def _prod_one(args):
+    ticker, df, market, bench, sector_id, dates = args
+    from ml.data_pipeline import build_stock_features
+    try:
+        f = build_stock_features(ticker, df, market, qqq_close=bench, sector_id=sector_id)
+    except Exception:
+        return ticker, None
+    f = f.reindex(dates)
+    f.index = pd.MultiIndex.from_arrays([f.index, [ticker] * len(f)], names=["date", "ticker"])
+    return ticker, f.astype(np.float32)
+
+
+def prod_features(ds: pd.DataFrame, workers: int | None = None) -> pd.DataFrame:
+    """ds 의 (date, ticker) 행마다 운영 랭커 피처(순위화 없음, 접두사 p_). fg_score 는 재현하지 않는다."""
+    import os
+    from multiprocessing import get_context
+
+    import sp500_meta
+    from ml.data_pipeline import _SECTOR_LABELS, index_multitf_rsi
+    long = pd.read_parquet(panel.PRICES_PATH)
+    long = long.drop_duplicates(["date", "ticker"], keep="last").set_index("date").sort_index()
+    by = dict(tuple(long.groupby("ticker")))
+
+    def adjusted(df: pd.DataFrame) -> pd.DataFrame:
+        k = (df["adj_close"] / df["close"]).fillna(1.0)   # 운영 fetch_prices = auto_adjust=True
+        return pd.DataFrame({"Open": df["open"] * k, "High": df["high"] * k, "Low": df["low"] * k,
+                             "Close": df["adj_close"], "Volume": df["volume"]}).dropna(subset=["Close"])
+
+    qqq = adjusted(by["QQQ"])["Close"]
+    market = pd.DataFrame({"vix": by["^VIX"]["close"]})
+    market = market.join(index_multitf_rsi(qqq), how="outer").ffill(limit=5)
+    sector = {panel.yf_symbol(k): _SECTOR_LABELS.get(v, 0) for k, v in sp500_meta.SECTOR.items()}
+    need = ds.groupby("ticker")["date"].apply(lambda s: pd.DatetimeIndex(s.unique()))
+    jobs = [(t, adjusted(by[t]), market, qqq, sector.get(t, 0), need[t]) for t in need.index if t in by]
+    parts = []
+    with get_context("fork").Pool(workers or min(12, os.cpu_count() or 1)) as pool:
+        for i, (_, f) in enumerate(pool.imap_unordered(_prod_one, jobs, chunksize=4)):
+            if f is not None:
+                parts.append(f)
+            if i % 100 == 0:
+                logger.info("운영 피처 %d/%d", i, len(jobs))
+    prod = pd.concat(parts)
+    prod.columns = [f"p_{c}" for c in prod.columns]
+    return prod.reset_index()
+
+
+def with_prod_features(ds: pd.DataFrame, workers: int | None = None) -> pd.DataFrame:
+    return ds.merge(prod_features(ds, workers), on=["date", "ticker"], how="left")
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ds = build_dataset()
