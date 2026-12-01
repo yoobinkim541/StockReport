@@ -132,7 +132,7 @@ def provider_busy(usage, order=None):
     return None
 
 
-def _balanced(sources, limit, served=None, retry_before=None):
+def _balanced(sources, limit, served=None, retry_before=None, resumable=None):
     """Fresh research first, then round-robin across publishers so one busy channel cannot take the rest.
 
     Publishers are visited least-recently-attempted first (``served``), and each
@@ -140,6 +140,12 @@ def _balanced(sources, limit, served=None, retry_before=None):
     than the daily budget covers, so the ones left over are the old ones.
     A post tried after ``retry_before`` waits: research queues drain every day, and without the wait a
     publisher's turn would go to the same failed post run after run.
+
+    ``resumable`` marks compiled posts whose routing stopped with candidates left; each needs another
+    pass to reach a page. Untouched posts sort ahead of them and discovery hands the batch its
+    untouched posts from the publishers first in turn, so from 2026-11-24 to 12-01 no post got a second
+    attempt and 528 compiled posts sat unintegrated (median 183 h). Up to half of the slots left after
+    fresh research go to them, newest post first.
     """
     served = served or {}
     queues = {}
@@ -148,11 +154,25 @@ def _balanced(sources, limit, served=None, retry_before=None):
             queues.setdefault(_publisher_id(source), []).append(source)
     order = sorted(queues, key=lambda name: (served.get(name, ''), _selection_key(queues[name][0])))
     chosen = []
-    for wanted in (_fresh_research, lambda source: True):
-        while len(chosen) < limit and any(queue and wanted(queue[0]) for queue in queues.values()):
+
+    def fill(wanted, cap, key=None):
+        while len(chosen) < cap:
+            took = False
             for name in order:
-                if queues[name] and wanted(queues[name][0]) and len(chosen) < limit:
-                    chosen.append(queues[name].pop(0))
+                matches = [source for source in queues[name] if wanted(source)]
+                if matches and len(chosen) < cap:
+                    pick = min(matches, key=key) if key else matches[0]
+                    queues[name].remove(pick)
+                    chosen.append(pick)
+                    took = True
+            if not took:
+                return
+
+    fill(_fresh_research, limit)
+    if resumable is not None:
+        fill(resumable, min(limit, len(chosen) + max(1, limit // 2)),
+             key=lambda source: (-_posted_at(source), source['revision_id']))
+    fill(lambda source: True, limit)
     return chosen
 
 
@@ -252,9 +272,9 @@ def discover_source_batch(journal, now, *, limit):
             yield selected, relevant, already_pending, stats
 
 
-def select_pending(sources, pending, *, limit=5, served=None, retry_before=None):
+def select_pending(sources, pending, *, limit=5, served=None, retry_before=None, resumable=None):
     return _balanced([source for source in sources if is_public(source) and pending(source)],
-                     limit, served, retry_before)
+                     limit, served, retry_before, resumable)
 
 
 def plan_status(path, *, candidates, limit=5):
@@ -774,9 +794,12 @@ def _run_batch(args, journal, budget_path, now, batch, usage=None, providers=Non
             attempted[revision] = max(attempted.get(revision, ''), reservation['at'])
         for source in by_id.values():
             source['last_attempt_at'] = attempted.get(source['revision_id'], '')
+        routing_resumes = {source['revision_id'] for source in resumed
+                           if journal.load_source(source['revision_id'])['compile_state'] == 'compiled'}
         chosen = select_pending(by_id.values(), lambda source: pending_public_source(source, journal),
                                 limit=args.source_limit, served=discovery_stats.get('publisher_last_attempt'),
-                                retry_before=(now - RETRY_AFTER).isoformat())
+                                retry_before=(now - RETRY_AFTER).isoformat(),
+                                resumable=lambda source: source['revision_id'] in routing_resumes)
         results = []
         for source in chosen:
             # Fresh research may use the whole day's limit the moment it appears and is first in the list;
