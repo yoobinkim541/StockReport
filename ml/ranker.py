@@ -961,6 +961,12 @@ def rank_today(
         logger.info("Ranker production scoring disabled: shadow-only evidence")
         return pd.DataFrame(columns=["ticker", "score", "rank"])
 
+    if (result.meta or {}).get("engine") == "alpha_sp500_pit":
+        # S&P500 PIT 패널 챔피언 — 자체 피처·횡단면 점수(하루 1회 캐시)를 요청 유니버스로 거른다
+        from ml.alpha import engine as alpha_engine
+        from ml.data_pipeline import fetch_universe
+        return alpha_engine.ranking(alpha_engine.score_today(result), fetch_universe(mode), top_n)
+
     # 오늘 데이터로 예측
     from ml.data_pipeline import fetch_universe, PORTFOLIO_TICKERS
     tickers = fetch_universe(mode)

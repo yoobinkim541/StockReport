@@ -56,6 +56,24 @@ def main() -> int:
             xgb_eval = evaluate_ranker_backend(ds, backend="xgboost", use_ranker=False, n_folds=3)
             xgb_line = format_backend_evaluation(xgb_eval, champion_wf_ic=mean_ic)
 
+        # S&P500 PIT 패널 알파 챌린저(docs/ML_ALPHA_RESEARCH.md) — 같은 게이트·같은 챔피언 경로로만 채택
+        alpha_lines: list[str] = []
+        if os.getenv("RANKER_ALPHA_CHALLENGER_ENABLED", "1").lower() not in {"0", "false", "no", "off"}:
+            try:
+                from ml.alpha import engine as alpha_engine
+                alpha = alpha_engine.train()
+                champ_before = champion_status(MODEL_CACHE)
+                alpha_adopted, _ = adopt_if_better(alpha)
+                champ_after = champion_status(MODEL_CACHE) if alpha_adopted else champ_before
+                save_gate_diagnostics(alpha, alpha_engine.DIAG_PATH, adopted=alpha_adopted,
+                                      champ_status=champ_after)
+                alpha_lines = ["", "🧪 알파 챌린저 (S&P500 PIT · XGBoost · 논문 피처)",
+                               f"→ {format_adopt_line(alpha_adopted, champ_after)}",
+                               *format_validation_lines(alpha)]
+            except Exception as exc:
+                logger.exception("알파 챌린저 실패")
+                alpha_lines = ["", f"🧪 알파 챌린저 실패: {type(exc).__name__}: {exc}"]
+
         try:
             from ml.adaptive.ledger import Ledger
             from ml.recommendation_contracts import is_current_entry_outcome
@@ -72,6 +90,7 @@ def main() -> int:
             f"→ {adopt_str}",
             *format_validation_lines(result),
             xgb_line,
+            *alpha_lines,
             recommendation_health,
             "⚠️ WF IC < 0.02 지속 시 DCA 틸트 비중 축소 검토",
         ] if x)

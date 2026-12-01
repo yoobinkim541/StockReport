@@ -245,7 +245,7 @@ def feature_importance(model, feature_names: Sequence[str]) -> pd.Series:
 
 def is_ranker_model(model) -> bool:
     """Return True for model classes whose output scale is ranker-specific."""
-    return type(model).__name__ in {"LGBMRanker", "XGBRanker"}
+    return type(model).__name__ in {"LGBMRanker", "XGBRanker"} or getattr(model, "rank_scale", False) is True
 
 
 def model_backend_name(model) -> str:

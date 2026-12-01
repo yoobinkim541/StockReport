@@ -70,6 +70,9 @@ uv run python backtest/concentration_validated_backtest.py # Tier6
 
 튜닝 워크플로: ① env 설정 → ② 게이트 재실행 → ③ `verdict` 확인 → ④ GO면 플래그(2절) on → `/risk` 노출.
 
+**ML 랭커 연구**: S&P500 시점 구성 패널·논문 팩터·purged CV/WF 결과와 주간 알파 챌린저는
+[ML_ALPHA_RESEARCH.md](ML_ALPHA_RESEARCH.md). 채택은 기존 `ranker_gate` 로만.
+
 ## 4. 안전 불변식 (전 티어)
 - **표시·advisory·shadow 전용** — DCA/ALLOC/`leverage_state` 불변. 실계좌 자동집행 **0**(권고만, 수동).
 - 검증 전 라이브 배분 변경 0. NO-GO는 이름 명시 정직 공개(과대광고 금지).
