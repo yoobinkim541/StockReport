@@ -36,7 +36,7 @@ def test_gate_passes_complete_evidence():
 @pytest.mark.parametrize("key,value", [
     ("n_folds", 2), ("n_folds", 3.5), ("purged", False),
     ("fold_ics", [.05, float("nan"), .07]), ("mean_ic", .049),
-    ("top_decile_excess", .01), ("mdd", .121), ("brier", .201),
+    ("top_decile_excess", .01), ("mdd", .121), ("brier", .2011),
     ("ece", .04), ("clean_mean_ic", 0), ("clean_top_decile_excess", -.01),
 ])
 def test_gate_rejects_threshold_breaches(key, value):
@@ -46,6 +46,13 @@ def test_gate_rejects_threshold_breaches(key, value):
     decision = recommendation_gate(metrics, baseline())
     assert not decision["passed"]
     assert decision["reasons"]
+
+
+def test_gate_allows_brier_within_tolerance():
+    from ml.recommendation_validation import BRIER_TOLERANCE, recommendation_gate
+    metrics = evidence()
+    metrics["brier"] = baseline()["brier"] + BRIER_TOLERANCE * 0.9
+    assert recommendation_gate(metrics, baseline())["passed"]
 
 
 @pytest.mark.parametrize("value", [None, float("nan"), float("inf"), -float("inf")])
@@ -182,6 +189,7 @@ def test_weekly_adopts_only_through_gate_and_reports_evidence(monkeypatch):
     monkeypatch.setattr(ranker, "adopt_if_better", adopt)
     monkeypatch.setattr(weekly, "send_cron_telegram", messages.append)
     monkeypatch.setenv("RANKER_XGB_CHALLENGER_ENABLED", "0")
+    monkeypatch.setenv("RANKER_ALPHA_CHALLENGER_ENABLED", "0")
     assert weekly.main() == 0
     assert adopted == [result]
     assert "Brier" in messages[0] and "coverage" in messages[0]

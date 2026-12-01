@@ -8,6 +8,11 @@ def _finite(value):
     return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
 
 
+# 순위 모델의 P(초과수익>0) 보정은 모델·기준선 모두 그 기간 기저율 근처로 모여 Brier 차이가 1e-4 수준이다.
+# 그 잡음으로 통과·탈락이 갈리지 않도록 ECE 와 같은 방식의 작은 허용폭을 둔다(2026-12 결정).
+BRIER_TOLERANCE = 0.001
+
+
 def recommendation_gate(metrics: Mapping, baseline: Mapping | None = None) -> dict:
     """All returns/costs/drawdowns are fractions, MDD is a positive loss magnitude.
 
@@ -53,7 +58,7 @@ def recommendation_gate(metrics: Mapping, baseline: Mapping | None = None) -> di
             metrics["mean_ic"], sum(folds) / len(folds), abs_tol=1e-12))
         check("cost_adjusted_excess", metrics["top_decile_excess"] > metrics["transaction_cost"])
         check("mdd_deterioration", metrics["mdd"] <= baseline["mdd"] + .02)
-        check("brier", metrics["brier"] <= baseline["brier"])
+        check("brier", metrics["brier"] <= baseline["brier"] + BRIER_TOLERANCE)
         check("ece", metrics["ece"] < baseline["ece"] + .02)
         check("clean_quality_direction", metrics["clean_mean_ic"] > 0
               and metrics["clean_top_decile_excess"] > 0)
