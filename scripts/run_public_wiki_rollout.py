@@ -133,7 +133,7 @@ def provider_busy(usage, order=None):
 
 
 def _balanced(sources, limit, served=None, retry_before=None, resumable=None):
-    """Fresh research first, then round-robin across publishers so one busy channel cannot take the rest.
+    """Routing resumes, then fresh research, then round-robin across publishers so one busy channel cannot take the rest.
 
     Publishers are visited least-recently-attempted first (``served``), and each
     publisher's own queue keeps the untouched-then-newest order: more posts arrive
@@ -144,8 +144,8 @@ def _balanced(sources, limit, served=None, retry_before=None, resumable=None):
     ``resumable`` marks compiled posts whose routing stopped with candidates left; each needs another
     pass to reach a page. Untouched posts sort ahead of them and discovery hands the batch its
     untouched posts from the publishers first in turn, so from 2026-11-24 to 12-01 no post got a second
-    attempt and 528 compiled posts sat unintegrated (median 183 h). Up to half of the slots left after
-    fresh research go to them, newest post first.
+    attempt and 528 compiled posts sat unintegrated (median 183 h). Fresh sell-side research alone
+    fills a batch, so they take up to half of the slots before it, newest post first.
     """
     served = served or {}
     queues = {}
@@ -168,10 +168,9 @@ def _balanced(sources, limit, served=None, retry_before=None, resumable=None):
             if not took:
                 return
 
-    fill(_fresh_research, limit)
     if resumable is not None:
-        fill(resumable, min(limit, len(chosen) + max(1, limit // 2)),
-             key=lambda source: (-_posted_at(source), source['revision_id']))
+        fill(resumable, max(1, limit // 2), key=lambda source: (-_posted_at(source), source['revision_id']))
+    fill(_fresh_research, limit)
     fill(lambda source: True, limit)
     return chosen
 

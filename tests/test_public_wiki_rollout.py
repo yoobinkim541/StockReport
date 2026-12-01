@@ -391,20 +391,18 @@ def test_a_post_that_just_failed_waits_before_it_is_tried_again():
         'insidertracking-22', 'kwusa-21']
 
 
-def test_compiled_posts_with_routing_left_get_slots_ahead_of_untouched_relays():
+def test_compiled_posts_with_routing_left_keep_half_the_slots_against_fresh_research():
     runner = module()
-    sources = [channel_post('insidertracking', 20), channel_post('insidertracking', 21),
-               channel_post('insidertracking', 22), channel_post('FastStockNewsUSA', 23),
-               channel_post('FastStockNewsUSA', 24),
+    sources = [channel_post('kwusa', 25), channel_post('kwusa', 26), channel_post('kwusa', 27),
+               channel_post('insidertracking', 22), channel_post('FastStockNewsUSA', 24),
                channel_post('mirae_dm', 3, last_attempt_at='2026-10-10T01:00:00+00:00'),
                channel_post('mirae_dm', 5, last_attempt_at='2026-10-12T01:00:00+00:00'),
                channel_post('insidertracking', 1, last_attempt_at='2026-10-11T01:00:00+00:00')]
     resumable = {'mirae_dm-03', 'mirae_dm-05', 'insidertracking-01'}
-    # 라우팅이 남은 컴파일 글이 남은 칸의 절반을 받고, 발행자 안에서는 최신 글부터 이어 간다.
+    # 새 증권사 글이 배치를 다 채울 만큼 있어도, 라우팅이 남은 컴파일 글이 절반을 먼저 받는다(발행자 안에서는 최신 글부터).
     picked = runner.select_pending(sources, lambda source: True, limit=4,
                                    resumable=lambda source: source['revision_id'] in resumable)
-    assert [s['revision_id'] for s in picked] == [
-        'insidertracking-01', 'mirae_dm-05', 'FastStockNewsUSA-24', 'insidertracking-22']
+    assert [s['revision_id'] for s in picked] == ['insidertracking-01', 'mirae_dm-05', 'kwusa-27', 'kwusa-26']
 
 
 @pytest.mark.parametrize('body,contentless', [
