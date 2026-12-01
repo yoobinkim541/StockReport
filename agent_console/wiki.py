@@ -161,19 +161,27 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
+# 아래 세 가림 패턴이 맞으려면 반드시 들어 있어야 하는 낱말(같은 대소문자 무시 규칙) — 없으면 세 번의 치환을 건너뛴다.
+_SECRET_HINT = re.compile(r"(?i)key|token|passw|secret|authori|bearer")
+_SECRET_ASSIGN = re.compile(r"(?i)\b(api[_-]?key|token|password|passwd|secret|authorization)\s*[:=]\s*\S+")
+_SECRET_QUOTED = re.compile(
+    r'''(?i)(["'`]?(?:api[_-]?key|token|password|passwd|secret|authorization)["'`]?\s*[:=]\s*["'`]?)[^\s,"'`}\]]+''')
+_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+
+
 def _clean(value: object, limit: int | None = 2200) -> str:
-    text = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", " ", str(value or "")).strip()
-    text = re.sub(
-        r"(?i)\b(api[_-]?key|token|password|passwd|secret|authorization)\s*[:=]\s*\S+",
-        r"\1=<redacted>",
-        text,
-    )
-    text = re.sub(
-        r'''(?i)(["'`]?(?:api[_-]?key|token|password|passwd|secret|authorization)["'`]?\s*[:=]\s*["'`]?)[^\s,"'`}\]]+''',
-        r"\1<redacted>",
-        text,
-    )
-    text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer <redacted>", text)
+    return _clean_text(value if isinstance(value, str) else str(value or ""), limit)
+
+
+@functools.lru_cache(maxsize=1 << 16)
+def _clean_text(text: str, limit: int | None) -> str:
+    """순수 함수 — 위키 스냅샷이 재빌드될 때마다 같은 태그·출처·본문을 다시 정규식에 돌리지 않게 기억한다."""
+    text = _CONTROL_CHARS.sub(" ", text).strip()
+    if _SECRET_HINT.search(text):
+        text = _SECRET_ASSIGN.sub(r"\1=<redacted>", text)
+        text = _SECRET_QUOTED.sub(r"\1<redacted>", text)
+        text = _BEARER.sub("Bearer <redacted>", text)
     if limit is None or len(text) <= limit:
         return text
     return text[: max(0, limit - 1)].rstrip() + "…"
