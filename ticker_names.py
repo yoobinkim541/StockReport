@@ -48,6 +48,7 @@ EN: dict[str, str] = {
     "NOW": "ServiceNow", "CPNG": "Coupang", "PLTR": "Palantir", "ARM": "Arm Holdings",  # ticker-ok
     "SMCI": "Super Micro", "TSM": "TSMC", "ASML": "ASML", "MRVL": "Marvell",
     "PANW": "Palo Alto Networks", "SNOW": "Snowflake", "SHOP": "Shopify",
+    "CRWV": "CoreWeave", "NBIS": "Nebius", "BABA": "Alibaba", "ZS": "Zscaler",
     # ── 대형주 확장: 금융 ──
     "BRK-B": "Berkshire Hathaway", "JPM": "JPMorgan Chase", "BAC": "Bank of America",
     "WFC": "Wells Fargo", "GS": "Goldman Sachs", "MS": "Morgan Stanley",
@@ -139,6 +140,11 @@ KO: dict[str, tuple[str, ...]] = {
     "ASML": ("에이에스엠엘",),
     "MRVL": ("마벨",),
     "PANW": ("팔로알토",),
+    "CRWV": ("코어위브",),
+    "NBIS": ("네비우스",),
+    "BABA": ("알리바바",),
+    "ZS": ("지스케일러",),
+    "CRWD": ("크라우드스트라이크",),
     "SNOW": ("스노우플레이크",),
     "SHOP": ("쇼피파이",),
     # ── 대형주 확장: 금융 ──
@@ -654,6 +660,11 @@ def mentions_in(text: str, *, limit: int = 6) -> list[str]:
     골드·실버·달러·eth·btc·유가)은 제외한다. 거래소 접미가 붙은 괄호 표기
     (`(NBIS US)`, `(005930 KS)`)는 사전에 없는 종목도 받는다. limit 가 0 이하이면 빈 목록.
     """
+    return [ticker for _, _, ticker in mention_spans(text, limit=limit)]
+
+
+def mention_spans(text: str, *, limit: int = 6) -> list[tuple[int, int, str]]:
+    """``mentions_in`` 과 같은 규칙으로, 각 티커의 첫 언급 위치 ``(start, end, ticker)`` 를 돌려준다."""
     if not isinstance(text, str) or not text or limit <= 0:
         return []
     hits: list[tuple[int, int, str]] = []
@@ -688,7 +699,7 @@ def mentions_in(text: str, *, limit: int = 6) -> list[str]:
                 hits.append((i, end, ticker))
             start = i + 1
     hits.sort(key=lambda item: (item[0], -(item[1] - item[0])))
-    out: list[str] = []
+    out: list[tuple[int, int, str]] = []
     seen: set[str] = set()
     spans: list[tuple[int, int]] = list(blocked)
     for start, end, ticker in hits:
@@ -698,7 +709,7 @@ def mentions_in(text: str, *, limit: int = 6) -> list[str]:
         if ticker in seen:
             continue
         seen.add(ticker)
-        out.append(ticker)
+        out.append((start, end, ticker))
         if len(out) >= limit:
             break
     return out

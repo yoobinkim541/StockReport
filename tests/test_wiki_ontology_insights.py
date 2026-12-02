@@ -217,7 +217,58 @@ def test_validate_insight_rejects_single_source_and_ungrounded_numbers():
     insight, reason = job.validate_insight(good, keymap, entity=entity)
     assert reason == "" and insight["points"][0]["claims"] == [a, c]
     assert insight["implications"] == ["정유주 변동성이 커질 수 있다."]
-    assert (insight["horizon"], insight["confidence"]) == ("weeks", 0.4)
+    assert (insight["horizon"], insight["confidence"], insight["direction"]) == ("weeks", 0.4, "neutral")
+
+
+def test_refresh_records_direction_and_keeps_the_replaced_prediction_for_scoring():
+    ontology, _ = _candidate(SOURCES)
+    previous = {"id": "insight-old", "kind": "insight", "status": "draft", "tags": ["entity:asset:crude-oil"],
+                "source_knowledge": {"insight": {
+                    "entity_id": "asset:crude-oil", "input_hash": "older", "generated_at": "2026-11-01T00:00:00+00:00",
+                    "horizon": "days", "direction": "bullish", "confidence": 0.7, "relations": [], "evidence": [],
+                    "history": [{"generated_at": "2026-10-25T00:00:00+00:00", "horizon": "weeks",
+                                 "direction": "bearish"}]}}}
+    refreshed = next(item for item in job.insight_candidates(ontology, [*SOURCES, previous],
+                                                             now="2026-11-15T00:00:00+00:00")
+                     if item["entity"]["id"] == "asset:crude-oil")
+    prompt, keymap = job.build_insight_request(ontology, refreshed)
+    a, b, c = (_key_for(prompt, text) for text in ("3% 올랐다", "정유주가 강세", "OPEC 증산"))
+    insight, reason = job.validate_insight(json.loads(_insight_reply(
+        [{"text": "긴장과 증산이 맞선다는 보도가 함께 나왔다.", "claims": [a, c]},
+         {"text": "정유주 강세와 상단 제한 관측이 함께 전해졌다.", "claims": [b, c]}], direction="Bearish")),
+        keymap, entity=refreshed["entity"])
+    assert reason == "" and insight["direction"] == "bearish"
+
+    page = job.build_insight_page(ontology, refreshed, insight, keymap, pages_by_id={p["id"]: p for p in SOURCES},
+                                  generated_at="2026-11-15T00:00:00+00:00")
+
+    meta = page["source_knowledge"]["insight"]
+    assert page["id"] == "insight-old"
+    assert (meta["direction"], meta["confidence"], meta["generated_at"]) == ("bearish", 0.6, "2026-11-15T00:00:00+00:00")
+    # 덮인 예측은 사후 검증이 채점하도록 history 맨 앞에 남는다.
+    assert [(row["generated_at"][:10], row["horizon"], row["direction"]) for row in meta["history"]] == [
+        ("2026-11-01", "days", "bullish"), ("2026-10-25", "weeks", "bearish")]
+    assert "방향: 하락 우위" in page["body"]
+
+
+def test_insight_of_a_merged_entity_is_inherited_once_and_the_duplicate_is_archived():
+    ontology, _ = _candidate(SOURCES)
+    ontology = {**ontology, "merged_entities": {"asset:유가": "asset:crude-oil"}}
+    alias_page = {"id": "insight-oil-alias", "kind": "insight", "status": "draft", "tags": ["entity:asset:유가"],
+                  "source_knowledge": {"insight": {"entity_id": "asset:유가",
+                                                   "generated_at": "2026-11-01T00:00:00+00:00"}}}
+
+    picked = next(item for item in job.insight_candidates(ontology, [*SOURCES, alias_page],
+                                                          now="2026-11-15T00:00:00+00:00")
+                  if item["entity"]["id"] == "asset:crude-oil")
+    assert picked["refresh"] and picked["page_id"] == "insight-oil-alias"
+
+    canonical_page = {"id": "insight-oil", "kind": "insight", "status": "draft", "tags": ["entity:asset:crude-oil"],
+                      "source_knowledge": {"insight": {"entity_id": "asset:crude-oil"}}}
+    archived: list[dict] = []
+    retired = job.retire_merged_insights(ontology, [*SOURCES, alias_page, canonical_page], upsert=archived.append)
+    assert retired == ["insight-oil-alias"] and archived[0]["status"] == "archived"
+    assert job.retire_merged_insights(ontology, [*SOURCES, alias_page], upsert=archived.append) == []
 
 
 def test_failed_llm_calls_leave_pages_pending_and_stop_early():

@@ -25,7 +25,7 @@ import re
 import tempfile
 import unicodedata
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
@@ -70,10 +70,35 @@ RELATION_STATES = {
     "superseded": "시점 대체",
 }
 RELATION_MODALITIES = {"reported": "보도·서술", "view": "견해·전망"}
-_OPPOSITE = {"positive_for": "negative_for", "negative_for": "positive_for"}
+# 서로 반대 극성인 관계 쌍. 같은 두 개체에 둘 다 있으면 최근 근거로 시점 대체·엇갈림을 가린다.
+_OPPOSITE = {"positive_for": "negative_for", "negative_for": "positive_for",
+             "partners_with": "conflicts_with", "conflicts_with": "partners_with"}
 SUPERSESSION_DAYS = 30
+# 최근 SUPERSESSION_DAYS 창 안에서 한쪽 근거가 이 배수 이상 많고 더 최신이면 반대쪽은 시점 대체로 본다.
+SUPERSESSION_DOMINANCE = 3
 RECENCY_HALF_LIFE_DAYS = 30.0
 CONTEXT_TWO_HOP_MAX = 2
+_ANY_TYPE = frozenset(ENTITY_TYPES)
+# 관계 타입별 (from 타입, to 타입) 허용 집합 — RELATION_TYPES 주석의 뜻을 닫는다. 대칭 관계는 양쪽이 같은 집합.
+# 인물은 positive_for/negative_for 의 원인이 될 수 있고 기관·기업에 소속될 수 있지만, 테마에 '소속'되지는 않는다.
+# supplies 의 대상은 수요자다 — 제품(자산)·테마를 대상으로 쓴 추출은 뜻이 어긋나 버린다.
+RELATION_DOMAINS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "belongs_to": (frozenset({"company", "asset", "institution", "sector", "person"}),
+                   frozenset({"sector", "theme", "region", "institution", "asset", "company"})),
+    "supplies": (frozenset({"company", "region", "sector", "institution"}),
+                 frozenset({"company", "region", "sector", "institution"})),
+    "competes_with": (frozenset({"company", "asset", "region", "sector", "institution"}),) * 2,
+    "partners_with": (frozenset({"company", "institution", "region", "person"}),) * 2,
+    "owns": (frozenset({"company", "institution", "person", "region", "asset"}), frozenset({"company", "asset"})),
+    "leads": (frozenset({"person"}), frozenset({"company", "institution", "region"})),
+    "regulates": (frozenset({"institution", "region", "person"}),
+                  frozenset({"company", "sector", "asset", "theme", "region", "institution", "indicator"})),
+    "positive_for": (_ANY_TYPE, _ANY_TYPE - {"event"}),
+    "negative_for": (_ANY_TYPE, _ANY_TYPE - {"event"}),
+    "exposed_to": (frozenset({"company", "sector", "asset", "region", "institution"}),
+                   frozenset({"theme", "event", "indicator", "asset", "region", "sector", "company"})),
+    "conflicts_with": (frozenset({"region", "institution", "person", "company"}),) * 2,
+}
 # 검토자가 고를 수 있는 판정과 사유. reject 는 _REJECT_REASONS 중 하나가 있어야 반영된다.
 REVIEW_VERDICTS = ("keep", "view", "reject")
 REVIEW_REASONS: dict[str, str] = {
@@ -105,6 +130,32 @@ _HANGUL = re.compile(r"[가-힣]")
 # 두 글자 한글 별칭(이란·인도·금리…) 뒤에 붙어도 같은 개체로 보는 조사·접미.
 _SHORT_SUFFIXES = ("으로", "에서", "에게", "이나", "은", "는", "이", "가", "을", "를", "의", "에", "도", "만", "과", "와",
                    "로", "께", "산", "발", "측", "군", "계", "주", "향", "내", "간", "제", "권")
+# 모델이 고유명사로 착각하는 일반어. 학습 개체의 이름·별칭이 될 수 없다(시드 개체는 손으로 고른 것이라 제외).
+# 실측: 학습 개체 company:우리 가 "우리 포트폴리오…" 질문마다 걸렸다.
+GENERIC_NAMES = frozenset({
+    "우리", "저희", "이번", "올해", "내년", "작년", "지난해", "오늘", "최근", "현재", "당시", "이날", "해당", "관련", "전체",
+    "일부", "시장", "증시", "정부", "당국", "국내", "해외", "국가", "세계", "글로벌", "업계", "당사", "회사", "기업",
+    "투자자", "채널", "출처", "메시지",
+})
+
+
+def is_generic_name(value: object) -> bool:
+    return normalize(value) in GENERIC_NAMES
+
+
+def relation_domain_ok(relation_type: str, from_type: str, to_type: str) -> bool:
+    sources, targets = RELATION_DOMAINS[relation_type]
+    return from_type in sources and to_type in targets
+
+
+def _ticker_for_name(value: object) -> str | None:
+    """이름이 곧 종목인지: 티커 표기('Meta'→META, 'CRWV') 또는 종목 사전의 정확한 이름·별칭('코어위브')."""
+    import ticker_names
+
+    text = " ".join(str(value or "").split())
+    if re.fullmatch(r"[A-Za-z][A-Za-z.\-]{0,5}", text) and text.upper() in ticker_names._ALL_TICKERS:
+        return text.upper()
+    return ticker_names._INDEX.get(ticker_names._norm(text))
 
 
 def normalize(value: object) -> str:
@@ -144,21 +195,24 @@ class Lexicon:
         self._use_tickers = use_tickers
         self._latin: re.Pattern | None = None
         self._hangul: re.Pattern | None = None
+        # 학습 개체 id → 정식 개체 id (None 은 일반어라 버린 개체). compile 이 옛 추출 결과를 여기로 옮긴다.
+        self.merged: dict[str, str | None] = {}
         for entity in entities:
             self.add(entity)
 
-    def add(self, entity: dict) -> str | None:
+    def add(self, entity: dict, *, learned: bool = False) -> str | None:
         entity_id = str(entity.get("id") or "")
         entity_type = str(entity.get("type") or "")
         name = " ".join(str(entity.get("name") or "").split())
-        if not entity_id or entity_type not in ENTITY_TYPES or not name:
+        if not entity_id or entity_type not in ENTITY_TYPES or not name or (learned and is_generic_name(name)):
             return None
         if entity_id in self.entities:
             return entity_id
         aliases = []
         for raw in [name, *(entity.get("aliases") or [])]:
             alias = normalize(raw)
-            if _usable_alias(alias) and alias not in aliases and self._alias_owner.get(alias, entity_id) == entity_id:
+            if (_usable_alias(alias) and alias not in aliases and self._alias_owner.get(alias, entity_id) == entity_id
+                    and not (learned and alias in GENERIC_NAMES)):
                 aliases.append(alias)
         tickers = [str(ticker).upper() for ticker in entity.get("tickers") or [entity.get("ticker")] if ticker]
         self.entities[entity_id] = {"id": entity_id, "type": entity_type, "name": name,
@@ -169,6 +223,36 @@ class Lexicon:
             self._ticker_owner[ticker] = entity_id
         self._latin = self._hangul = None
         return entity_id
+
+    def attach_aliases(self, entity_id: str, names: Iterable[object]) -> None:
+        """정식 개체에 흡수한 학습 개체의 이름·별칭을 붙인다. 다른 개체가 가진 별칭과 일반어는 건너뛴다."""
+        entity = self.entities[entity_id]
+        for raw in names:
+            alias = normalize(raw)
+            if (not _usable_alias(alias) or alias in GENERIC_NAMES or alias in self._alias_owner
+                    or len(entity["aliases"]) > MAX_ALIASES):
+                continue
+            entity["aliases"].append(alias)
+            self._alias_owner[alias] = entity_id
+            self._latin = self._hangul = None
+
+    def canonical(self, entity: dict) -> str | None:
+        """학습·제안 개체가 가리키는 기존 개체 id. 이름 → 같은 타입의 별칭 → 종목 사전 순(대소문자 무시). 없으면 None.
+
+        별칭은 모델이 느슨하게 붙이기도 해서('AI 반도체' 테마에 '엔비디아') 타입이 같을 때만 합친다."""
+        own = str(entity.get("id") or "")
+        names = [entity.get("name"), *(entity.get("aliases") or [])]
+        for index, raw in enumerate(names):
+            owner = self._alias_owner.get(normalize(raw))
+            if owner and owner != own and (index == 0 or self.entities[owner]["type"] == entity.get("type")):
+                return owner
+        if self._use_tickers and entity.get("type") in {"company", "asset"}:
+            for raw in names:
+                ticker = _ticker_for_name(raw)
+                if ticker:
+                    found = self._ticker_entity(ticker)
+                    return found if found != own else None
+        return None
 
     def _compile(self) -> None:
         latin = sorted((a for a in self._alias_owner if not _HANGUL.search(a)), key=len, reverse=True)
@@ -198,17 +282,23 @@ class Lexicon:
             self._compile()
         folded = raw.casefold()
         hits: list[tuple[int, str]] = []
+        spans: list[tuple[int, int]] = []
         if self._latin is not None:
-            hits += [(m.start(), self._alias_owner[m.group(0)]) for m in self._latin.finditer(folded)]
+            for m in self._latin.finditer(folded):
+                hits.append((m.start(), self._alias_owner[m.group(0)]))
+                spans.append(m.span())
         if self._hangul is not None:
             for m in self._hangul.finditer(folded):
                 if _hangul_hit_ok(folded, m.start(), m.end(), m.group(0)):
                     hits.append((m.start(), self._alias_owner[m.group(0)]))
+                    spans.append(m.span())
         if self._use_tickers:
             import ticker_names
 
-            for ticker in ticker_names.mentions_in(raw, limit=12):
-                hits.append((max(0, raw.find(ticker)), self._ticker_entity(ticker)))
+            # 사전 별칭이 이미 차지한 글자는 종목으로 다시 읽지 않는다: 'S&P500'(asset:sp500 ↔ SPY), 'ESS'(테마 ↔ 리츠).
+            for start, end, ticker in ticker_names.mention_spans(raw, limit=12):
+                if not any(start < stop and end > begin for begin, stop in spans):
+                    hits.append((start, self._ticker_entity(ticker)))
         return list(dict.fromkeys(entity_id for _, entity_id in sorted(hits, key=lambda item: item[0])))
 
     def resolve(self, value: object) -> str | None:
@@ -235,8 +325,18 @@ def _seed_config() -> dict:
 
 
 def seed_lexicon(learned: Iterable[dict] = ()) -> Lexicon:
+    """시드 + 학습 개체. 시드·종목 사전의 개체를 가리키는 학습 개체는 정식 개체로 합치고 ``lexicon.merged`` 에 적는다."""
     config = _seed_config()
-    return Lexicon([*config.get("entities", []), *learned], etf_tickers=config.get("etf_tickers", []))
+    lexicon = Lexicon(config.get("entities", []), etf_tickers=config.get("etf_tickers", []))
+    for entity in learned:
+        entity_id = str(entity.get("id") or "")
+        target = lexicon.canonical(entity)
+        if target:
+            lexicon.attach_aliases(target, [entity.get("name"), *(entity.get("aliases") or [])])
+            lexicon.merged[entity_id] = target
+        elif lexicon.add(entity, learned=True) is None:
+            lexicon.merged[entity_id] = None
+    return lexicon
 
 
 # ── 페이지·claim ────────────────────────────────────────────────────────
@@ -476,13 +576,21 @@ def validate_extraction(payload: object, keymap: dict[str, dict], lexicon: Lexic
             continue
         if local.resolve(name):
             continue  # 이미 아는 개체
+        if is_generic_name(name):
+            rejected["entity_generic"] += 1
+            continue
         if normalize(name) not in corpus:
             rejected["entity_not_in_claims"] += 1
             continue
         aliases = [" ".join(str(alias).split()) for alias in item.get("aliases") or [] if isinstance(alias, str)]
         aliases = [alias for alias in aliases if 2 <= len(alias) <= 60 and normalize(alias) in corpus][:3]
         entity = {"id": f"{entity_type}:{slug(name)}", "type": entity_type, "name": name, "aliases": aliases}
-        if local.add(entity):
+        target = local.canonical(entity)
+        if target:
+            # 'Meta'·'앤스로픽'·'코어위브' 처럼 이미 있는 개체의 다른 표기 — 새 개체를 만들지 않고 이름만 붙인다.
+            local.attach_aliases(target, [name, *aliases])
+            continue
+        if local.add(entity, learned=True):
             new_entities[entity["id"]] = entity
     relations = []
     seen: set[tuple] = set()
@@ -495,7 +603,7 @@ def validate_extraction(payload: object, keymap: dict[str, dict], lexicon: Lexic
         if not keys or not source or not target or source == target:
             rejected["relation_unresolved"] += 1
             continue
-        if item["type"] == "leads" and local.entities[source]["type"] != "person":
+        if not relation_domain_ok(item["type"], local.entities[source]["type"], local.entities[target]["type"]):
             rejected["relation_domain_invalid"] += 1
             continue
         mentioned = {entity_id for key in keys for entity_id in local.match(keymap[key]["text"])}
@@ -612,9 +720,18 @@ def compile_ontology(pages: Iterable[dict], extractions: dict | None = None, *, 
     dropped: list[dict] = []
     for page_id, record in (extractions.get("pages") or {}).items():
         for relation in record.get("relations") or []:
-            relation_type, source, target = relation.get("type"), relation.get("from"), relation.get("to")
-            if relation_type not in RELATION_TYPES or source not in lexicon.entities or target not in lexicon.entities:
+            relation_type = relation.get("type")
+            # 옛 추출이 만든 중복·일반어 개체는 seed_lexicon 이 정식 개체로 합치거나(merged) 버렸다(None).
+            source = lexicon.merged.get(relation.get("from"), relation.get("from"))
+            target = lexicon.merged.get(relation.get("to"), relation.get("to"))
+            if (relation_type not in RELATION_TYPES or source not in lexicon.entities or target not in lexicon.entities
+                    or source == target):
                 continue
+            if not relation_domain_ok(relation_type, lexicon.entities[source]["type"], lexicon.entities[target]["type"]):
+                review_stats["domain_dropped"] += 1
+                continue
+            if RELATION_TYPES[relation_type][1] and source > target:
+                source, target = target, source
             evidence = [item for item in relation.get("evidence") or []
                         if (item.get("page_id"), item.get("claim_id")) in claim_index]
             if not evidence:
@@ -656,12 +773,9 @@ def compile_ontology(pages: Iterable[dict], extractions: dict | None = None, *, 
                 if tuple(pair) in claim_index and pair not in row["counter"] and pair not in row["evidence"]:
                     row["counter"].append(pair)
 
-    # 각 관계의 최신 관측일(last_seen) 선계산 — 상반 관계가 SUPERSESSION_DAYS 초과 간격이면 시점 대체 처리
-    relation_last_day: dict[tuple[str, str, str], date | None] = {}
-    for key, row in merged.items():
-        days = [_parse_day(claim_index[(pid, cid)]["day"]) for pid, cid in row["evidence"]]
-        valid_days = [d for d in days if d is not None]
-        relation_last_day[key] = max(valid_days) if valid_days else None
+    relation_days: dict[tuple[str, str, str], list[date]] = {
+        key: [day for pid, cid in row["evidence"] if (day := _parse_day(claim_index[(pid, cid)]["day"])) is not None]
+        for key, row in merged.items()}
 
     relations = []
     for (relation_type, source, target), row in merged.items():
@@ -670,19 +784,16 @@ def compile_ontology(pages: Iterable[dict], extractions: dict | None = None, *, 
         voices = sorted({fact["publisher"] for fact in facts})
         opposite = _OPPOSITE.get(relation_type)
         opp_key = (opposite, source, target) if opposite else None
-        has_opposite = bool(opp_key and opp_key in merged)
         superseded_by = ""
         supersedes = ""
-        opposite_contested = has_opposite
-        if has_opposite and opp_key is not None:
-            my_day = relation_last_day.get((relation_type, source, target))
-            opp_day = relation_last_day.get(opp_key)
-            if my_day is not None and opp_day is not None and abs((my_day - opp_day).days) > SUPERSESSION_DAYS:
-                opposite_contested = False
-                if my_day > opp_day:
-                    supersedes = relation_id(opposite, source, target)
-                else:
-                    superseded_by = relation_id(opposite, source, target)
+        opposite_contested = False
+        if opp_key is not None and opp_key in merged:
+            polarity = _polarity_state(relation_days[(relation_type, source, target)], relation_days[opp_key])
+            opposite_contested = polarity == "contested"
+            if polarity == "supersedes":
+                supersedes = relation_id(opposite, source, target)
+            elif polarity == "superseded":
+                superseded_by = relation_id(opposite, source, target)
         contested = any(fact["competing"] for fact in facts) or bool(row["counter"]) or opposite_contested
         if superseded_by and not contested:
             state = "superseded"
@@ -740,6 +851,8 @@ def compile_ontology(pages: Iterable[dict], extractions: dict | None = None, *, 
         "publishers": dict(sorted(publishers.items(), key=lambda item: -item[1]["claims"])),
         "rejected": dropped[:MAX_REJECTED_LISTED],
         "entities": entities, "relations": relations, "co_mentions": pairs,
+        # 정식 개체로 합친 옛 학습 개체 id → 정식 id. 옛 id 로 쓴 인사이트 페이지를 이어받는 데 쓴다.
+        "merged_entities": {old: new for old, new in sorted(lexicon.merged.items()) if new},
     }
 
 
@@ -875,6 +988,25 @@ def _parse_day(value: object) -> date | None:
         return date.fromisoformat(text)
     except ValueError:
         return None
+
+
+def _polarity_state(mine: list[date], theirs: list[date]) -> str:
+    """같은 두 개체의 반대 극성 관계 사이 판정: ``supersedes`` | ``superseded`` | ``contested``.
+
+    기준은 두 쪽 근거 중 가장 최근 날이고, 그 전 SUPERSESSION_DAYS 창 안의 근거 수를 센다. 반대쪽이 창 안에 하나도
+    없거나, 이쪽이 SUPERSESSION_DOMINANCE 배 이상 많고 마지막 근거도 더 최신이면 이쪽이 대체한다.
+    날짜를 모르는 쪽이 있으면 순서를 알 수 없으니 엇갈림이다.
+    """
+    if not mine or not theirs:
+        return "contested"
+    since = max(max(mine), max(theirs)) - timedelta(days=SUPERSESSION_DAYS)
+    recent_mine = sum(day >= since for day in mine)
+    recent_theirs = sum(day >= since for day in theirs)
+    if not recent_theirs or (recent_mine >= SUPERSESSION_DOMINANCE * recent_theirs and max(mine) >= max(theirs)):
+        return "supersedes"
+    if not recent_mine or (recent_theirs >= SUPERSESSION_DOMINANCE * recent_mine and max(theirs) >= max(mine)):
+        return "superseded"
+    return "contested"
 
 
 def _recency_decay(last_seen: object, ref_day: date | None, *, half_life: float = RECENCY_HALF_LIFE_DAYS) -> float:

@@ -215,79 +215,79 @@ def evaluate_insights(
             continue
         knowledge = page.get("source_knowledge") if isinstance(page.get("source_knowledge"), dict) else {}
         insight = knowledge.get("insight") if isinstance(knowledge.get("insight"), dict) else {}
-        horizon = str(insight.get("horizon") or "weeks").strip().lower()
-        horizon_days = HORIZON_DAYS.get(horizon)
-        if horizon_days is None:
-            skipped += 1
-            continue
-
-        start_raw = str(insight.get("generated_at") or page.get("created_at") or page.get("createdAt") or "").strip()
-        gen_day = start_raw[:10]
-        if not gen_day:
-            skipped += 1
-            continue
-        okey = _outcome_key(page_id, gen_day, horizon)
-        if okey in existing_keys:
-            already_recorded += 1
-            continue
-
         ticker = _extract_ticker(page, insight)
-        if not ticker or ticker not in closes_norm:
-            skipped += 1
-            continue
+        # 인사이트는 개체별 같은 ID 로 주기 갱신된다. 갱신 전 예측은 meta.history 에 남으므로 현재 예측과 함께 채점한다.
+        current = {**insight, "generated_at": insight.get("generated_at") or page.get("created_at")
+                   or page.get("createdAt"), "confidence": insight.get("confidence", page.get("confidence"))}
+        history = [item for item in insight.get("history") or [] if isinstance(item, dict)]
+        for prediction in [current, *history]:
+            horizon = str(prediction.get("horizon") or "weeks").strip().lower()
+            horizon_days = HORIZON_DAYS.get(horizon)
+            start_raw = str(prediction.get("generated_at") or "").strip()
+            gen_day = start_raw[:10]
+            if horizon_days is None or not gen_day:
+                skipped += 1
+                continue
+            okey = _outcome_key(page_id, gen_day, horizon)
+            if okey in existing_keys:
+                already_recorded += 1
+                continue
+            if not ticker or ticker not in closes_norm:
+                skipped += 1
+                continue
 
-        # KR 종목(.KS/.KQ)은 ^KS11 이 없을 때 절대 USD/미국 달력 QQQ 로 폴백하지 않는다(통화·휴장일 오염 차단).
-        if ticker.endswith((".KS", ".KQ")) and default_bench_key == "QQQ":
-            bench_key = "^KS11"
-        else:
-            bench_key = default_bench_key
-        bench_series = closes_norm.get(bench_key)
+            # KR 종목(.KS/.KQ)은 ^KS11 이 없을 때 절대 USD/미국 달력 QQQ 로 폴백하지 않는다(통화·휴장일 오염 차단).
+            if ticker.endswith((".KS", ".KQ")) and default_bench_key == "QQQ":
+                bench_key = "^KS11"
+            else:
+                bench_key = default_bench_key
+            bench_series = closes_norm.get(bench_key)
 
-        fwd = _common_forward_returns(closes_norm[ticker], bench_series, start_raw, horizon_days)
-        if fwd is None:
-            pending += 1
-            continue
-        stock_ret, bench_ret, entry_date, exit_date = fwd
-        excess_ret = (stock_ret - bench_ret) if bench_ret is not None else None
-        direction = _normalize_direction(insight.get("direction"))
-        metric = excess_ret if excess_ret is not None else stock_ret
-        hit: bool | None = None
-        if direction == "bullish":
-            hit = bool(metric > 0)
-        elif direction == "bearish":
-            hit = bool(metric < 0)
+            fwd = _common_forward_returns(closes_norm[ticker], bench_series, start_raw, horizon_days)
+            if fwd is None:
+                pending += 1
+                continue
+            stock_ret, bench_ret, entry_date, exit_date = fwd
+            excess_ret = (stock_ret - bench_ret) if bench_ret is not None else None
+            direction = _normalize_direction(prediction.get("direction"))
+            metric = excess_ret if excess_ret is not None else stock_ret
+            hit: bool | None = None
+            if direction == "bullish":
+                hit = bool(metric > 0)
+            elif direction == "bearish":
+                hit = bool(metric < 0)
 
-        conf_raw = insight.get("confidence", page.get("confidence"))
-        confidence: float | None = None
-        if conf_raw is not None and not isinstance(conf_raw, bool):
-            try:
-                cv = float(conf_raw)
-                if math.isfinite(cv):
-                    confidence = round(cv, 4)
-            except (TypeError, ValueError):
-                pass
+            conf_raw = prediction.get("confidence")
+            confidence: float | None = None
+            if conf_raw is not None and not isinstance(conf_raw, bool):
+                try:
+                    cv = float(conf_raw)
+                    if math.isfinite(cv):
+                        confidence = round(cv, 4)
+                except (TypeError, ValueError):
+                    pass
 
-        row = {
-            "page_id": page_id,
-            "entity_id": str(insight.get("entity_id") or ""),
-            "ticker": ticker,
-            "horizon": horizon,
-            "horizon_days": horizon_days,
-            "direction": direction,
-            "confidence": confidence,
-            "generated_at": gen_day,
-            "entry_date": entry_date,
-            "exit_date": exit_date,
-            "benchmark": bench_key if bench_ret is not None else "",
-            "stock_ret": round(stock_ret, 6),
-            "bench_ret": round(bench_ret, 6) if bench_ret is not None else None,
-            "excess_ret": round(excess_ret, 6) if excess_ret is not None else None,
-            "hit": hit,
-            "evaluated_at": now_iso,
-        }
-        new_rows.append(row)
-        existing_keys.add(okey)
-        recorded += 1
+            row = {
+                "page_id": page_id,
+                "entity_id": str(insight.get("entity_id") or ""),
+                "ticker": ticker,
+                "horizon": horizon,
+                "horizon_days": horizon_days,
+                "direction": direction,
+                "confidence": confidence,
+                "generated_at": gen_day,
+                "entry_date": entry_date,
+                "exit_date": exit_date,
+                "benchmark": bench_key if bench_ret is not None else "",
+                "stock_ret": round(stock_ret, 6),
+                "bench_ret": round(bench_ret, 6) if bench_ret is not None else None,
+                "excess_ret": round(excess_ret, 6) if excess_ret is not None else None,
+                "hit": hit,
+                "evaluated_at": now_iso,
+            }
+            new_rows.append(row)
+            existing_keys.add(okey)
+            recorded += 1
 
     if new_rows:
         ledger_path.parent.mkdir(parents=True, exist_ok=True)

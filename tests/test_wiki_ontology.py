@@ -319,3 +319,84 @@ def test_context_puts_backed_relations_first_and_caps_single_source_ones():
 
     assert [item["id"] for item in shown] == ["corroborated", "multi-source", "single-a", "single-b"]
     assert omitted == 2
+
+
+def test_learned_spellings_of_one_company_merge_and_generic_words_are_dropped():
+    learned = [
+        {"id": "company:앤스로픽", "type": "company", "name": "앤스로픽", "aliases": ["anthropic"]},
+        {"id": "company:meta", "type": "company", "name": "Meta", "aliases": []},
+        {"id": "company:코어위브", "type": "company", "name": "코어위브", "aliases": []},
+        {"id": "company:crwv", "type": "company", "name": "CRWV", "aliases": []},
+        {"id": "company:우리", "type": "company", "name": "우리", "aliases": []},
+    ]
+    lexicon = wo.seed_lexicon(learned)
+
+    assert lexicon.merged == {"company:앤스로픽": "company:앤트로픽", "company:meta": "company:META",
+                              "company:코어위브": "company:CRWV", "company:crwv": "company:CRWV", "company:우리": None}
+    assert lexicon.match("우리 포트폴리오에서 엔비디아 비중 줄여야 해?") == ["company:NVDA"]
+
+    page = _page("p1", [("a", "r1", "앤스로픽은 코어위브와 대규모 GPU 계약을 맺었다.")])
+    extractions = {"pages": {"p1": _extraction(page, [
+        _relation("partners_with", "company:코어위브", "company:앤스로픽", "p1", "a"),
+        _relation("positive_for", "company:우리", "company:앤스로픽", "p1", "a")])}}
+    ontology = wo.compile_ontology([page], extractions, generated_at="2026-11-15T00:00:00+00:00", lexicon=lexicon)
+
+    assert [(r["type"], r["from"], r["to"]) for r in ontology["relations"]] == [
+        ("partners_with", "company:CRWV", "company:앤트로픽")]
+    assert {"company:앤스로픽", "company:코어위브", "company:우리"}.isdisjoint(ontology["entities"])
+    assert ontology["merged_entities"]["company:앤스로픽"] == "company:앤트로픽"
+
+
+def test_dictionary_alias_keeps_its_characters_from_a_ticker_alias():
+    lexicon = wo.seed_lexicon()
+
+    assert lexicon.match("S&P500 과 다우존스가 올랐고 ESS 수요가 늘었다") == ["asset:sp500", "asset:dow", "theme:bess"]
+    assert lexicon.match("SPY 는 1% 올랐다") == ["asset:SPY"]
+
+
+def test_extraction_rejects_generic_names_and_relations_outside_the_type_domain():
+    lexicon = _lexicon()
+    pages = [_page("p1", [("a", "r1", "우리 쪽에서 보면 이란의 AI 투자 확대가 이어진다.")])]
+    _, keymap = wo.build_extraction_request(pages, lexicon)
+    payload = {"entities": [{"name": "우리", "type": "company"}],
+               "relations": [{"type": "belongs_to", "from": "region:iran", "to": "theme:ai", "claims": ["c1"]},
+                             {"type": "positive_for", "from": "region:iran", "to": "theme:ai", "claims": ["c1"]}]}
+
+    result = wo.validate_extraction(payload, keymap, lexicon)
+
+    assert [(r["type"], r["from"], r["to"]) for r in result["relations"]] == [("positive_for", "region:iran", "theme:ai")]
+    assert result["entities"] == []
+    assert result["rejected"] == {"entity_generic": 1, "relation_domain_invalid": 1}
+    # 규칙 이전에 저장된 추출도 컴파일에서 같은 규칙으로 걸러진다.
+    extractions = {"pages": {"p1": _extraction(pages[0], [_relation("belongs_to", "region:iran", "theme:ai", "p1", "a")])}}
+    ontology = wo.compile_ontology(pages, extractions, generated_at="2026-11-15T00:00:00+00:00", lexicon=lexicon)
+    assert ontology["relations"] == [] and ontology["stats"]["review"]["domain_dropped"] == 1
+
+
+def test_recent_evidence_decides_between_opposite_relations():
+    day = lambda text: wo.date.fromisoformat(text)
+    old, mid, new = day("2026-09-01"), day("2026-11-01"), day("2026-11-10")
+
+    # 반대쪽 근거가 최근 30일 창 밖에만 있으면 대체한다.
+    assert wo._polarity_state([new], [old, old]) == "supersedes"
+    assert wo._polarity_state([old], [new]) == "superseded"
+    # 둘 다 최근이면 3배 이상 많고 더 최신일 때만 대체, 아니면 엇갈림.
+    assert wo._polarity_state([mid, new, new], [mid]) == "supersedes"
+    assert wo._polarity_state([mid, new], [mid]) == "contested"
+    assert wo._polarity_state([mid, mid, mid], [new]) == "contested"
+    assert wo._polarity_state([], [new]) == "contested"
+
+    def page(page_id: str, as_of: str, text: str) -> dict:
+        built = _page(page_id, [("a", f"r-{page_id}", text)])
+        built["source_knowledge"]["claims"][0]["as_of"] = as_of
+        return built
+
+    pages = [page("p1", "2026-08-01", "이란과 인도는 원유 공급 협력을 발표했다."),
+             page("p2", "2026-11-09", "이란과 인도의 갈등이 커졌다.")]
+    extractions = {"pages": {
+        "p1": _extraction(pages[0], [_relation("partners_with", "region:india", "region:iran", "p1", "a")]),
+        "p2": _extraction(pages[1], [_relation("conflicts_with", "region:india", "region:iran", "p2", "a")])}}
+    ontology = wo.compile_ontology(pages, extractions, generated_at="2026-11-15T00:00:00+00:00", lexicon=_lexicon())
+
+    states = {r["type"]: r["state"] for r in ontology["relations"]}
+    assert states == {"partners_with": "superseded", "conflicts_with": "asserted"}

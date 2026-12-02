@@ -11,8 +11,9 @@
    출처의 claim 2건 이상을 인용해야 하고, 인용 claim 에 없는 숫자가 들어가면 그 판단은 버린다.
 
 호출 수는 ``WIKI_ONTOLOGY_EXTRACT_CALLS`` (기본 6), ``WIKI_ONTOLOGY_REVIEW_CALLS`` (기본 6),
-``WIKI_INSIGHT_MAX_PER_RUN`` (기본 3) 으로 제한한다. 검토자 제공자 순서는 ``WIKI_ONTOLOGY_REVIEW_PROVIDERS``
-(기본: ``WIKI_STRUCTURED_PROVIDERS`` 를 한 칸 돌린 순서).
+``WIKI_INSIGHT_MAX_PER_RUN`` (기본 3) 으로 제한한다. 추출 대기가 밀리면 대기 배치의 1/4 까지 늘리되
+``WIKI_ONTOLOGY_MAX_CALLS`` (기본 18) 를 넘지 않는다 — 기본 상한만으로는 대기 페이지가 줄지 않고 쌓였다.
+검토자 제공자 순서는 ``WIKI_ONTOLOGY_REVIEW_PROVIDERS`` (기본: ``WIKI_STRUCTURED_PROVIDERS`` 를 한 칸 돌린 순서).
 """
 from __future__ import annotations
 
@@ -44,7 +45,11 @@ MIN_INSIGHT_SOURCES = 3
 INSIGHT_ENTITY_TYPES = tuple(name for name in ENTITY_TYPES if name != "region")
 REFRESH_MIN_NEW_CLAIMS = 3
 REFRESH_MAX_AGE_DAYS = 7
+# 갱신은 본문을 새로 쓰지만 이전 예측은 사후 검증(crons/wiki_insight_eval.py)이 채점하도록 남긴다.
+# 7일 갱신 × 24 = 약 반년 — months 시계(60거래일 ≈ 84일)가 성숙할 때까지 충분히 보존된다.
+MAX_PREDICTION_HISTORY = 24
 _HORIZONS = {"days": "며칠", "weeks": "몇 주", "months": "몇 달"}
+DIRECTIONS = {"bullish": "상승 우위", "bearish": "하락 우위", "neutral": "중립·엇갈림"}
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 
 # 응답 본문만 돌려주거나, (본문, 답한 제공자 이름) 을 돌려준다.
@@ -444,8 +449,19 @@ def insight_candidates(ontology: dict, pages: list[dict], *, held: set[str] | No
     held = {ticker.upper() for ticker in held or set()}
     now_dt = datetime.fromisoformat(now or _now())
     pages_by_id = {str(page.get("id")): page for page in pages}
-    existing = {wiki_ontology.insight_entity_id(page).casefold(): page for page in pages
-                if page.get("kind") == INSIGHT_KIND and page.get("status") != "archived"}
+    # 개체가 정식 개체로 합쳐졌으면(앤스로픽 → 앤트로픽, crwv → CRWV) 옛 id 의 인사이트 페이지를 이어받는다.
+    merged = {old.casefold(): new.casefold() for old, new in (ontology.get("merged_entities") or {}).items()}
+    existing: dict[str, dict] = {}
+    inherited: list[tuple[str, dict]] = []
+    for page in pages:
+        if page.get("kind") == INSIGHT_KIND and page.get("status") != "archived":
+            entity_id = wiki_ontology.insight_entity_id(page).casefold()
+            if entity_id in merged:
+                inherited.append((merged[entity_id], page))
+            else:
+                existing[entity_id] = page
+    for entity_id, page in inherited:
+        existing.setdefault(entity_id, page)
     out = []
     for entity in (ontology.get("entities") or {}).values():
         if entity["type"] not in INSIGHT_ENTITY_TYPES or entity.get("source_count", 0) < MIN_INSIGHT_SOURCES:
@@ -478,7 +494,8 @@ def insight_candidates(ontology: dict, pages: list[dict], *, held: set[str] | No
                  + (4 if any(r["state"] == "contested" for r in relations) else 0)
                  + (4 if recent_days <= 3 else 2 if recent_days <= 7 else 0) + (5 if not previous else 0))
         out.append({"entity": entity, "evidence": evidence, "relations": relations, "input_hash": input_hash,
-                    "held": is_held, "score": score, "refresh": bool(previous)})
+                    "held": is_held, "score": score, "refresh": bool(previous), "previous": meta,
+                    **({"page_id": previous["id"]} if previous else {})})
     out.sort(key=lambda item: (-item["score"], item["entity"]["id"]))
     return out
 
@@ -530,12 +547,15 @@ Rules:
 - Use only facts and numbers that appear in the cited claims. No outside knowledge, no price targets, no buy/sell advice.
 - "implications": 1-3 inferences for markets/sectors/holdings. These are your reasoning, so phrase them as conditional.
 - "watch": 1-4 concrete observable triggers that would confirm or break the thesis.
+- "direction": what the cited claims imply for this entity's price or fundamentals over the horizon — "bullish",
+  "bearish", or "neutral" when they are mixed or say nothing directional. It is scored later against the market.
 - If the claims are unrelated trivia that support no cross-source judgment, return {{"action": "skip", "skip_reason": "..."}}.
 
 JSON schema:
 {{"action": "create", "title": "<max 60 chars, no entity name prefix needed>", "thesis": "<one or two sentences>",
   "points": [{{"text": "...", "claims": ["k1", "k4"]}}], "tensions": [{{"text": "...", "claims": ["k2", "k9"]}}],
-  "implications": ["..."], "watch": ["..."], "confidence": 0.0, "horizon": "days|weeks|months"}}"""
+  "implications": ["..."], "watch": ["..."], "confidence": 0.0, "horizon": "days|weeks|months",
+  "direction": "bullish|bearish|neutral"}}"""
     return prompt, keymap
 
 
@@ -588,9 +608,26 @@ def validate_insight(payload: object, keymap: dict[str, dict], *, entity: dict) 
     except (TypeError, ValueError):
         confidence = 0.4
     horizon = payload.get("horizon") if payload.get("horizon") in _HORIZONS else "weeks"
+    direction = str(payload.get("direction") or "").strip().lower()
+    direction = direction if direction in DIRECTIONS else "neutral"
     return {"title": title, "thesis": thesis[:600], "points": points, "tensions": tensions,
             "implications": implications, "watch": texts(payload.get("watch"))[:4], "confidence": confidence,
-            "horizon": horizon, "used_keys": list(dict.fromkeys(used))}, ""
+            "horizon": horizon, "direction": direction, "used_keys": list(dict.fromkeys(used))}, ""
+
+
+def _prediction_history(previous: dict) -> list[dict]:
+    """갱신으로 덮일 이전 예측을 history 앞에 얹는다. 같은 날·시계 예측은 하나만 남긴다(평가 키와 동일)."""
+    rows = [item for item in previous.get("history") or [] if isinstance(item, dict)]
+    if previous.get("generated_at"):
+        rows.insert(0, {key: previous.get(key) for key in
+                        ("generated_at", "horizon", "direction", "confidence", "input_hash")})
+    out, seen = [], set()
+    for row in rows:
+        key = (str(row.get("generated_at") or "")[:10], row.get("horizon"))
+        if key[0] and key not in seen:
+            seen.add(key)
+            out.append(row)
+    return out[:MAX_PREDICTION_HISTORY]
 
 
 def build_insight_page(ontology: dict, candidate: dict, insight: dict, keymap: dict[str, dict], *,
@@ -621,14 +658,15 @@ def build_insight_page(ontology: dict, candidate: dict, insight: dict, keymap: d
         for ref in (pages_by_id.get(page_id) or {}).get("source_refs") or []:
             if isinstance(ref, str) and ref.startswith("http") and ref not in source_refs:
                 source_refs.append(ref)
-    body += ["", f"_판단 시계: {_HORIZONS[insight['horizon']]} · 근거 claim {len(used_rows)}건 · "
-                 f"출처 {len({row['revision'] for row in used_rows})}개 · "
+    body += ["", f"_판단 시계: {_HORIZONS[insight['horizon']]} · 방향: {DIRECTIONS[insight['direction']]} · "
+                 f"근거 주장 {len(used_rows)}건 · 출처 {len({row['revision'] for row in used_rows})}개 · "
                  f"발행자 {len({row.get('publisher') for row in used_rows})}곳 · 모델이 엮은 추론이며 원문 검증 전입니다._"]
     tags = ["insight", f"{ENTITY_TAG_PREFIX}{entity['id']}", f"entity_type:{entity['type']}"]
     if entity.get("ticker"):
         tags.append(f"ticker:{entity['ticker']}")
     return {
-        "id": insight_page_id(entity["id"]), "title": f"{entity['name']} 인사이트: {insight['title']}"[:160],
+        "id": candidate.get("page_id") or insight_page_id(entity["id"]),
+        "title": f"{entity['name']} 인사이트: {insight['title']}"[:160],
         "summary": insight["thesis"], "body": "\n".join(body), "kind": INSIGHT_KIND, "surface": "market",
         "status": "draft", "tags": tags, "links": page_ids[:wiki.MAX_LINKS - 2], "source_refs": source_refs[:12],
         "confidence": insight["confidence"], "report_citation": insight["thesis"],
@@ -638,7 +676,9 @@ def build_insight_page(ontology: dict, candidate: dict, insight: dict, keymap: d
             "evidence": [[row["page_id"], row["claim_id"]] for row in candidate["evidence"]],
             "cited": [[row["page_id"], row["claim_id"]] for row in used_rows],
             "relations": [relation["id"] for relation in candidate["relations"]],
-            "horizon": insight["horizon"], "watch": insight["watch"], "held": candidate["held"],
+            "horizon": insight["horizon"], "direction": insight["direction"], "confidence": insight["confidence"],
+            "watch": insight["watch"], "held": candidate["held"],
+            **({"history": history} if (history := _prediction_history(candidate.get("previous") or {})) else {}),
         }},
     }
 
@@ -660,7 +700,25 @@ def write_insights(ontology: dict, pages: list[dict], *, llm_fn: LlmFn, limit: i
                                           generated_at=_now()))
         summary["written"].append({"id": saved.get("id"), "entity": candidate["entity"]["id"],
                                    "title": saved.get("title"), "refresh": candidate["refresh"]})
+    summary["retired"] = retire_merged_insights(ontology, pages, upsert=upsert)
     return summary
+
+
+def retire_merged_insights(ontology: dict, pages: list[dict], *, upsert: Callable[[dict], dict]) -> list[str]:
+    """합쳐진 개체의 인사이트가 둘 이상이면 이어받지 않은 쪽을 보관한다(같은 개체 문서가 둘로 남지 않게)."""
+    merged = {old.casefold(): new.casefold() for old, new in (ontology.get("merged_entities") or {}).items()}
+    active = [page for page in pages if page.get("kind") == INSIGHT_KIND and page.get("status") != "archived"]
+    keep: dict[str, str] = {}
+    for page in sorted(active, key=lambda row: wiki_ontology.insight_entity_id(row).casefold() in merged):
+        entity_id = wiki_ontology.insight_entity_id(page).casefold()
+        keep.setdefault(merged.get(entity_id, entity_id), str(page.get("id")))
+    retired = []
+    for page in active:
+        entity_id = wiki_ontology.insight_entity_id(page).casefold()
+        if entity_id in merged and keep.get(merged[entity_id]) != str(page.get("id")):
+            upsert({**page, "status": "archived"})
+            retired.append(str(page.get("id")))
+    return retired
 
 
 # ── 실행 ────────────────────────────────────────────────────────────────
@@ -674,12 +732,16 @@ def _held_tickers() -> set[str]:
         return set()
 
 
+def _adaptive_calls(pending_calls: int) -> int:
+    base = _int_env("WIKI_ONTOLOGY_EXTRACT_CALLS", 6)
+    cap = max(base, _int_env("WIKI_ONTOLOGY_MAX_CALLS", 18))
+    return min(cap, max(base, -(-pending_calls // 4)))
+
+
 def run(*, apply: bool = False, extract_calls: int | None = None, review_calls: int | None = None,
         insight_limit: int | None = None, llm_fn: LlmFn | None = None, review_llm_fn: ReviewFn | None = None,
         root: Path | None = None) -> dict:
     """``llm_fn`` 만 넘기면 그 함수가 검토자·되검토자 역할도 맡는다 (프롬프트로 구분)."""
-    extract_calls = _int_env("WIKI_ONTOLOGY_EXTRACT_CALLS", 6) if extract_calls is None else extract_calls
-    review_calls = _int_env("WIKI_ONTOLOGY_REVIEW_CALLS", 6) if review_calls is None else review_calls
     insight_limit = _int_env("WIKI_INSIGHT_MAX_PER_RUN", 3) if insight_limit is None else insight_limit
     injected = llm_fn
 
@@ -692,8 +754,15 @@ def run(*, apply: bool = False, extract_calls: int | None = None, review_calls: 
     pages = wiki._all_wiki_pages()
     extractions = wiki_ontology.load_extractions(root)
     pending = pending_pages(pages, extractions)
+    pending_calls = len(batches(pending))
+    auto = extract_calls is None
+    extract_calls = _adaptive_calls(pending_calls) if auto else extract_calls
+    if review_calls is None:
+        review_calls = _int_env("WIKI_ONTOLOGY_REVIEW_CALLS", 6)
+        if auto and os.getenv("WIKI_ONTOLOGY_REVIEW_CALLS") is None:
+            review_calls = max(review_calls, extract_calls)  # 새로 추출한 페이지가 곧 검토 대기가 된다
     report: dict = {"apply": apply, "generated_at": _now(), "pending_pages": len(pending),
-                    "pending_calls": len(batches(pending)),
+                    "pending_calls": pending_calls, "extract_calls": extract_calls, "review_calls": review_calls,
                     "pending_review_calls": len(review_batches(pages, extractions)),
                     "pending_cross_review_calls": len(review_batches(pages, extractions, cross=True))}
 

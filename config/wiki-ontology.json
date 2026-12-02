@@ -139,6 +139,11 @@
     {"id": "theme:ukraine-war", "type": "theme", "name": "우크라이나 전쟁", "aliases": ["러시아·우크라이나 전쟁", "러우 전쟁"]},
     {"id": "theme:ev", "type": "theme", "name": "전기차", "aliases": ["electric vehicle", "ev"]},
     {"id": "theme:crypto", "type": "theme", "name": "가상자산", "aliases": ["암호화폐", "가상화폐", "스테이블코인", "crypto"]},
+    {"id": "company:앤트로픽", "type": "company", "name": "앤트로픽", "aliases": ["앤스로픽", "anthropic"]},
+    {"id": "company:openai", "type": "company", "name": "OpenAI", "aliases": ["오픈ai", "오픈에이아이", "openai"]},
+    {"id": "company:xai", "type": "company", "name": "xAI", "aliases": ["엑스ai", "xai"]},
+    {"id": "company:스페이스x", "type": "company", "name": "스페이스X", "aliases": ["spacex", "space x"]},
+    {"id": "company:바이트댄스", "type": "company", "name": "바이트댄스", "aliases": ["bytedance"]},
 
     {"id": "event:fomc", "type": "event", "name": "FOMC", "aliases": ["연방공개시장위원회", "fomc"]},
     {"id": "event:jackson-hole", "type": "event", "name": "잭슨홀", "aliases": ["jackson hole"]}

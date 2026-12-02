@@ -220,6 +220,31 @@ def test_wiki_insight_eval_scores_matured_horizons_without_lookahead(tmp_path):
     assert summary["mean_excess_ret"] == pytest.approx(0.06, abs=1e-4)  # +8% - +2%
 
 
+def test_wiki_insight_eval_scores_predictions_kept_in_refresh_history(tmp_path):
+    import wiki_insight_eval as wie
+
+    idx = pd.bdate_range("2026-09-01", periods=35)
+    closes = {"NVDA": pd.Series([100.0] * 5 + [90.0] * 30, index=idx), "QQQ": pd.Series([100.0] * 35, index=idx)}
+    # 인사이트는 같은 ID 로 주 1회 갱신된다. 현재 예측(weeks)은 아직 미성숙, 갱신으로 덮인 예측(days)은 성숙했다.
+    page = {
+        "id": "ins-nvda", "kind": "insight", "status": "draft", "tags": ["insight", "ticker:NVDA"],
+        "source_knowledge": {"insight": {
+            "entity_id": "company:NVDA", "horizon": "weeks", "direction": "bullish",
+            "generated_at": "2026-10-15T00:00:00+00:00",
+            "history": [{"generated_at": "2026-09-01T00:00:00+00:00", "horizon": "days", "direction": "bearish",
+                         "confidence": 0.7}],
+        }},
+    }
+    ledger_path = tmp_path / "outcomes.jsonl"
+
+    assert wie.evaluate_insights([page], closes, ledger_path=ledger_path) == {
+        "recorded": 1, "pending": 1, "already_recorded": 0, "skipped": 0}
+    rows = wie._read_ledger_rows(ledger_path)
+    assert [(r["page_id"], r["generated_at"], r["horizon"], r["direction"], r["confidence"], r["hit"])
+            for r in rows] == [("ins-nvda", "2026-09-01", "days", "bearish", 0.7, True)]
+    assert wie.evaluate_insights([page], closes, ledger_path=ledger_path)["already_recorded"] == 1
+
+
 # ── 4. Point-in-Time Ontology Shadow ML Features ─────────────────────────────
 
 def test_ontology_pit_shadow_features_exclude_future_relations():
