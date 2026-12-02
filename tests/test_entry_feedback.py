@@ -792,3 +792,9 @@ def test_oos_constraints_reject_mdd_or_average_loss_regression():
     assert F._oos_constraints_ok(
         {"excess": 0.03, "mdd": 0.05, "avg_loss": 0.02, "n": 10}, champion
     ) is True
+
+
+def test_kst_snapshot_timestamp_is_a_utc_decision_time():
+    stamp = F._decision_time({"snapshot_ts": "2026-05-12 15:20:00 KST"})
+    assert pd.Timestamp(stamp) == pd.Timestamp("2026-05-12 06:20:00", tz="UTC")
+    assert F._decision_time({"snapshot_ts": "not a time KST"}) is None

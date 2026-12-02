@@ -1,7 +1,7 @@
 # 위키 원문 기반 지식 갱신
 
-기존 source_digest는 최근 수집 내용의 색인이다. 지식 생성은
-`reports/wiki_distillation.py`에서 수행한다.
+기존 source_digest는 최근 수집 내용의 색인이다. 원문 기반 생성 헬퍼는 `reports/wiki_distillation.py`에
+있다. 예약 실행 크론은 은퇴했고, 운영 경로는 `scripts/run_public_wiki_rollout.py`(systemd 타이머)다.
 
 ## 동작
 

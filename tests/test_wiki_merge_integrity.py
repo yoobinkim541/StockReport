@@ -62,6 +62,17 @@ def test_merge_refuses_unverified_text_into_source_backed_page():
     assert wiki.get_page("unverified")["status"] == "draft"
 
 
+def test_refused_merge_logs_its_reason(caplog):
+    save("market-a")
+    save("risk-b", kind="risk")
+    with caplog.at_level("WARNING", logger="agent_console.wiki"):
+        assert wiki._merge_pages(["risk-b"], "market-a", "") is None
+        assert wiki._merge_pages(["missing"], "market-a", "") is None
+    reasons = [record.getMessage() for record in caplog.records if "병합 거부" in record.getMessage()]
+    assert "surface_or_kind_mismatch:risk-b=market/risk target=market/concept" in reasons[0]
+    assert reasons[1].endswith("page_missing:missing")
+
+
 def test_merge_status_is_least_reviewed_input_and_synthesis_resets_review():
     save("stable-a", status="stable")
     save("draft-b")

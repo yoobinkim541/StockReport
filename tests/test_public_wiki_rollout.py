@@ -571,6 +571,23 @@ def test_failed_source_batch_reports_nonzero_service_exit(tmp_path, monkeypatch)
     assert runner.main() == 2
 
 
+@pytest.mark.parametrize(('result', 'expected'), [
+    ({'routing_pending': 1}, 0),
+    ({'routing_pending': 1, 'data_committed': 1}, 0),
+    ({'stale_base': 1}, 2),
+    ({'effects_pending': 1}, 2),
+    ({'topic_failed': 1}, 2),
+])
+def test_only_genuine_failures_fail_the_service(result, expected):
+    # 라우팅 대기는 다음 실행이 이어받는 정상 재시도라 유닛을 Failed 로 만들지 않는다.
+    assert module()._exit_code([{'revision_id': 'a' * 64, 'result': result}], []) == expected
+
+
+def test_unfinished_recovery_still_fails_the_service():
+    pending = {'stage': 'committed', 'effects': {'artifacts': 'failed'}}
+    assert module()._exit_code([{'revision_id': 'a' * 64, 'result': {'routing_pending': 1}}], [pending]) == 2
+
+
 def test_unanswered_compile_gives_the_reservation_back_and_ends_the_batch(tmp_path, monkeypatch, capsys):
     runner = module()
     root = _apply_setup(runner, tmp_path, monkeypatch)

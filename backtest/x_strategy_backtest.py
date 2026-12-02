@@ -188,7 +188,6 @@ def decide(series: dict, bench: pd.Series, wf: dict) -> dict:
 def advantage_report(series: dict, bench: pd.Series) -> dict:
     """한국 장점 앙상블. 이 함수만 지수 낙폭 +3%p 를 허용한다."""
     from ml.kr_advantage import owner_adopts
-    from ml.x_strategies import KR_ADVANTAGE_SLEEVES
     missing = [name for name in KR_ADVANTAGE_SLEEVES if series.get(name) is None or series[name].empty]
     if missing:
         return {"replace_live": False, "error": f"장점 슬리브 부재: {missing}"}

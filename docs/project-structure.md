@@ -126,8 +126,8 @@
 ### 📚 위키 / 지식 시스템 (AI Console)
 `agent_console/wiki.py`(코어) · `agent_console/qmd_search.py` · `agent_console/shared_memory.py` ·
 `agent_console/evidence_usage.py` · `reports/source_wiki_curator.py`(수집→위키) ·
-`reports/wiki_distillation.py`(판단카드 증류) · `reports/wiki_health_check.py` ·
-`dashboard/wiki_browser.py` · `dashboard/wiki_mesh.py`
+`reports/wiki_distillation.py`(은퇴한 증류 크론의 헬퍼 라이브러리) · `scripts/run_public_wiki_rollout.py`(원문→위키 systemd 워커) · `reports/wiki_health_check.py` ·
+`dashboard/wiki_browser.py` · `dashboard/wiki_article.py`(위키백과식 읽기 화면: 리드·정보상자·각주) · `dashboard/wiki_mesh.py`
 
 ### 🏛 기관투자자 / 의회 거래 추적
 `reports/institution_watch.py`(다기관 위키+신규편입 알림) · `reports/notable_investors_wiki.py`(레거시 shim) ·

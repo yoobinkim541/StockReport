@@ -145,8 +145,8 @@ World Memory UI(대시보드 "시장 기억" 탭)는 검색(제목·본문·티�
 > 이벤트 수에서 항상 상위권을 독점해, 종목별/유형별 신규 페이지가 하루 넘게 하나도
 > 저장되지 못하는 문제가 있었음 — LLM enrich 비용은 그룹 계산 단계에서 이미 지불되므로
 > 저장 캡 제거의 추가 비용은 거의 없음. 2026-07-31에는 source digest 본문 길이와 후속 질문
-> 섹션을 늘려 지식 자산화 밀도를 높이고, `wiki_distillation` 주기를 6시간마다로 올려
-> 판단 카드 승격을 하루 4회 이상 시도하도록 바꿨다.
+> 섹션을 늘려 지식 자산화 밀도를 높였다. (당시 6시간 주기로 올린 `wiki_distillation` 크론은 dry-run 만
+> 돌던 무동작이라 은퇴했고, 원문 → 위키 편입은 systemd `stock-report-public-wiki` 타이머가 맡는다.)
 
 ### QMD 및 활용 헬스
 
@@ -160,7 +160,7 @@ World Memory UI(대시보드 "시장 기억" 탭)는 검색(제목·본문·티�
 
 1. **매 1분** — `news_spike_detector.py`(공개 뉴스 캐시의 명시적 속보), (참고: 시세 폴러/워치독류는 이 문서 범위 밖)
 2. **30분마다** — news/market/prediction 독립 수집, `source_wiki_curator.py`, `archive_stale_pages`
-3. **6시간마다** — `wiki_distillation.py`(source_digest → playbook/risk/concept 판단카드)
+3. **systemd 타이머** — `scripts/run_public_wiki_rollout.py`(공개 원문 → 위키 컴파일·주제 편입, `stock-report-public-wiki.timer`)
 4. **시간당(평일)** — `news_llm_snapshot.py`(뉴스 구조화 라벨링, 2026-07-24부터 하루 2번에서 변경)
 5. **2시간마다** — `wiki_health_check.py`(LLM 헬스 리뷰 · 구조화된 파이프라인 헬스 리포트 사용)
 6. **매일** — `raw_archive_cleanup.py`(20:45 UTC, TTL 청소)

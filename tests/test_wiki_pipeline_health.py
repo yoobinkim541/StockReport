@@ -489,6 +489,40 @@ def test_journal_compile_failure_and_recovery_wait_are_reported(monkeypatch, tmp
     assert report["overall"]["status"] == "attention"
 
 
+def _receipts(root, states, *, updated_at):
+    for index, state in enumerate(states):
+        _write_json(root / "sources" / (f"{index:064x}.json"),
+                    {"compile_state": state, "error_code": "compilation_response_invalid" if state == "failed" else "",
+                     "updated_at": updated_at})
+
+
+def test_old_compile_failures_with_a_current_runner_are_information_not_attention(monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    old = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
+    recent = datetime.now(timezone.utc).isoformat()
+    _receipts(_public(tmp_path), ["failed", "failed"], updated_at=old)
+    _write_json(_public(tmp_path) / "sources" / ("f" * 64 + ".json"), {"compile_state": "compiled", "updated_at": recent})
+    _write_json(_public(tmp_path) / "automatic-latest.json", {"attempted": 1, "results": [_attempt(routing_pending=1)]})
+    section = _health_with_reports_root(monkeypatch, tmp_path)["source_pipeline_health"]
+
+    # 누적 실패는 정보로 보이고, routing_pending 은 정상 재시도라 주의 사유가 아니다.
+    assert section["status"] == "ok" and section["reasons"] == []
+    assert section["notes"] == ["public: compile 실패 2건 (compilation_response_invalid 2) — 최근 24h 0/1건 실패"]
+
+
+def test_high_recent_compile_failure_rate_is_attention(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+
+    recent = datetime.now(timezone.utc).isoformat()
+    _receipts(_public(tmp_path), ["failed", "failed", "compiled", "compiled", "compiled"], updated_at=recent)
+    _write_json(_public(tmp_path) / "automatic-latest.json", {"attempted": 1, "results": [_attempt()]})
+    section = _health_with_reports_root(monkeypatch, tmp_path)["source_pipeline_health"]
+
+    assert section["status"] == "attention"
+    assert section["reasons"] == ["public: compile 실패 2건 (compilation_response_invalid 2) — 최근 24h 2/5건 실패"]
+
+
 def test_missing_and_corrupt_automatic_summary_are_distinguished(monkeypatch, tmp_path):
     (_public(tmp_path) / "sources").mkdir(parents=True)
     missing = _health_with_reports_root(monkeypatch, tmp_path)["source_pipeline_health"]

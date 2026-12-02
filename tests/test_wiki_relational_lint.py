@@ -44,3 +44,12 @@ def test_shared_ticker_or_source_does_not_recommend_merging_opposite_claims():
                  if item['code'] == 'missing_cross_ref')
     assert issue['suggested'] == 'review_link'
     assert {issue['page_id'], issue['related_page_id']} == {'bull', 'bear'}
+
+
+def test_single_shared_ticker_alone_is_not_a_cross_ref_issue():
+    a, b = page('a'), page('b')
+    a['source_refs'], b['source_refs'] = ['https://example.test/one'], ['https://example.test/two']
+    assert not any(issue['code'] == 'missing_cross_ref' for issue in wiki._lint_relational_issues([a, b]))
+    a['tags'], b['tags'] = ['ticker:NVDA', 'ticker:AMD'], ['ticker:AMD', 'ticker:NVDA']
+    issue = next(item for item in wiki._lint_relational_issues([a, b]) if item['code'] == 'missing_cross_ref')
+    assert '종목 2개' in issue['message']

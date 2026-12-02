@@ -1,23 +1,15 @@
 #!/usr/bin/env python3
-"""reports/wiki_distillation.py — source_digest 더미를 playbook/risk/concept 판단 카드로 증류.
+"""reports/wiki_distillation.py — 원문 인용·본문 판정 공용 함수와 옛 source_digest 증류기.
 
-문제: source_digest 는 reports/source_wiki_curator.py 가 규칙 기반으로 뉴스·데이터를
-요약만 할 뿐 판단을 만들지 않는다. playbook/risk/decision/concept(재사용 가능한 판단)은
-오직 대화(agent_console.wiki.auto_curate_from_chat)에서만 생기는데, 대화가 없는 날은
-판단 카드가 전혀 안 쌓인다 — source_digest 만 83% 를 차지하는 편중의 원인.
-
-이 크론은 주기적으로 아직 판단 카드에 링크되지 않은 source_digest 를 검토해,
-승격할 만한 패턴이 있으면 draft 상태의 playbook/risk/concept 후보를 만들어 원본
-digest 에 링크한다 (source_digest 자체는 건드리지 않음 — 새 카드만 추가).
-확신 낮은 draft 라 후속 위키 헬스체크·사람 리뷰로 승격 여부가 갈린다.
-
-사용법:
-    uv run python -m reports.wiki_distillation --dry-run
-    uv run python -m reports.wiki_distillation
+무인 증류는 은퇴했다. 원문 → 위키 편입은 공개 위키 워커(scripts/run_public_wiki_rollout.py,
+systemd stock-report-public-wiki.timer, 일일 한도 WIKI_SOURCE_DAILY_LIMIT)가 맡고, 크론 진입점은
+없다. 여기 남은 것은 그 워커와 컴파일러가 쓰는 공용 함수(_resolve_article_citations,
+_parse_distillation_plan, _parse_structured_object, _article_is_eligible, _full_body_source_class,
+_attach_article_context)와 위키 헬스가 읽는 대기열 판정(select_distillation_candidates)이다.
+run()/_distill_one_with_status() 는 옛 판단 카드 증류 경로로, 수동 실험·회귀 테스트에서만 부른다.
 """
 from __future__ import annotations
 
-import argparse
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -1073,22 +1065,3 @@ def run(*, dry_run: bool = False, llm_fn=None, limit: int | None = None,
     else:
         qmd = {"ok": True, "skipped": "dry_run_or_no_creation"}
     return {"dry_run": dry_run, "candidates_considered": len(candidates), "created": created, "qmd": qmd}
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--limit", type=int, default=None, help="이번 실행에서 증류할 최대 페이지 수")
-    args = parser.parse_args()
-
-    # The old catalog/template generator is no longer an unattended entrypoint.
-    # Both cron and the timer share the bounded worker's lock and daily budget.
-    from scripts.run_public_wiki_rollout import main as compile_main
-    argv = ["--source-limit", str(args.limit or 5)]
-    if not args.dry_run and os.getenv("WIKI_SOURCE_PIPELINE_ENABLED", "0") == "1":
-        argv.append("--apply")
-    return compile_main(argv)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

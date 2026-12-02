@@ -6,7 +6,7 @@ curation/promotion flow.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from typing import Any
@@ -26,7 +26,15 @@ SOURCE_PIPELINE_JOURNALS = (("unrestricted", "wiki-source-v1"), ("public", "publ
 AUTOMATIC_LATEST_NAME = "automatic-latest.json"
 # The systemd timer reruns 30 minutes after each run (<=90 minutes each).
 AUTOMATIC_RUN_STALE_HOURS = 6
-_AUTOMATIC_FAILURE_FIELDS = ("compile_failed", "routing_pending", "effects_pending", "stale_base", "topic_failed")
+_AUTOMATIC_COUNT_FIELDS = ("compile_failed", "routing_pending", "effects_pending", "stale_base", "topic_failed")
+# routing_pending 은 다음 실행이 이어받는 정상 재시도라 실패가 아니다(scripts/run_public_wiki_rollout.py FAILURE_FIELDS).
+_AUTOMATIC_FAILURE_FIELDS = ("compile_failed", "effects_pending", "stale_base", "topic_failed")
+# 실패 영수증은 재시도 대기열(_resume_compilations)에 남지만, 라이브에서는 같은 사유(대부분
+# compilation_response_invalid)로 반복 실패해 사실상 종결 상태로 쌓인다. 누적치는 정보로만 보여 주고,
+# 최근 24시간에 시도된 원문 중 실패 비율이 20%를 넘을 때만(표본 5건 이상) 주의로 올린다 — 평소 실패율은
+# 하루 수 건 수준이라 이 선을 넘으면 공급자 응답 형식이 깨진 것이다.
+COMPILE_FAILURE_ALERT_RATIO = 0.2
+COMPILE_FAILURE_MIN_ATTEMPTS = 5
 _COMPILE_STATES = {"pending", "compiled", "skipped", "failed"}
 _EFFECT_KEYS = ("artifacts", "search", "log")
 
@@ -70,13 +78,15 @@ def _top_codes(counter: Counter, limit: int = 3) -> str:
     return ", ".join(f"{code} {count}" for code, count in counter.most_common(limit))
 
 
-def _summarize_source_journal(root: Path) -> dict[str, Any]:
+def _summarize_source_journal(root: Path, now: datetime | None = None) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "present": root.is_dir(), "sources": 0, "compile_failed": 0, "compile_pending": 0,
         "error_codes": {}, "operations_pending": 0, "operation_stages": {}, "corrupt_records": 0,
+        "recent_attempts": 0, "recent_failed": 0,
     }
     if not summary["present"]:
         return summary
+    recent_since = ((now or datetime.now(timezone.utc)) - timedelta(hours=RECENT_EVENT_HOURS)).isoformat()
     errors: Counter = Counter()
     for path in sorted((root / "sources").glob("*.json")):
         state, receipt = _read_json_object(path)
@@ -85,8 +95,12 @@ def _summarize_source_journal(root: Path) -> dict[str, Any]:
             summary["corrupt_records"] += 1
             continue
         summary["sources"] += 1
+        updated = str(receipt.get("updated_at") or receipt.get("created_at") or "")
+        recent = updated >= recent_since
+        summary["recent_attempts"] += int(recent)
         if receipt["compile_state"] == "failed":
             summary["compile_failed"] += 1
+            summary["recent_failed"] += int(recent)
             errors[_clean(receipt.get("error_code") or "compile_failed", 80)] += 1
         elif receipt["compile_state"] == "pending":
             summary["compile_pending"] += 1
@@ -118,11 +132,11 @@ def _summarize_automatic_latest(path: Path, now: datetime) -> dict[str, Any]:
         recovery = summary.get("topic_recovery") or []
         if not isinstance(results, list) or not isinstance(recovery, list):
             raise TypeError("automatic summary lists invalid")
-        counts = {field: 0 for field in _AUTOMATIC_FAILURE_FIELDS}
+        counts = {field: 0 for field in _AUTOMATIC_COUNT_FIELDS}
         reasons: Counter = Counter()
         for item in results:
             outcome = item["result"]
-            for field in _AUTOMATIC_FAILURE_FIELDS:
+            for field in _AUTOMATIC_COUNT_FIELDS:
                 counts[field] += int(outcome.get(field) or 0)
             for code, count in (outcome.get("reason_counts") or {}).items():
                 reasons[_clean(code, 80)] += int(count or 0)
@@ -145,23 +159,36 @@ def _summarize_automatic_latest(path: Path, now: datetime) -> dict[str, Any]:
     return result
 
 
+def _compile_failure_alert(journal: dict[str, Any]) -> bool:
+    attempts = int(journal.get("recent_attempts") or 0)
+    return (attempts >= COMPILE_FAILURE_MIN_ATTEMPTS
+            and int(journal.get("recent_failed") or 0) / attempts > COMPILE_FAILURE_ALERT_RATIO)
+
+
 def _summarize_source_pipeline_health(now: datetime | None = None) -> dict[str, Any]:
     """New source/topic compilation pipeline state; failures are never an empty queue."""
     now = now or datetime.now(timezone.utc)
     root = raw_archive.reports_root()
     journals: dict[str, Any] = {}
     reasons: list[str] = []
+    notes: list[str] = []
     for name, directory in SOURCE_PIPELINE_JOURNALS:
-        journal = _summarize_source_journal(root / directory)
+        journal = _summarize_source_journal(root / directory, now)
         if name == "public" and journal["present"]:
             journal["automatic_latest"] = _summarize_automatic_latest(root / directory / AUTOMATIC_LATEST_NAME, now)
         journals[name] = journal
         latest = journal.get("automatic_latest") or {}
         runner_current = latest.get("state") == "ok" and not latest.get("stale")
-        # Failed receipts stay in the runner retry queue. Count them only when the runner is down.
-        if journal["compile_failed"] and not runner_current:
+        if journal["compile_failed"]:
             detail = _top_codes(Counter(journal["error_codes"]))
-            reasons.append(f"{name}: compile 실패 {journal['compile_failed']}건" + (f" ({detail})" if detail else ""))
+            failed_text = f"{name}: compile 실패 {journal['compile_failed']}건" + (f" ({detail})" if detail else "")
+            recent_text = f"최근 24h {journal['recent_failed']}/{journal['recent_attempts']}건 실패"
+            if not runner_current:
+                reasons.append(failed_text)
+            elif _compile_failure_alert(journal):
+                reasons.append(f"{failed_text} — {recent_text}")
+            else:
+                notes.append(f"{failed_text} — {recent_text}")
         if journal["operations_pending"]:
             reasons.append(f"{name}: 복구·효과 대기 {journal['operations_pending']}건 "
                            f"({_top_codes(Counter(journal['operation_stages']), 5)})")
@@ -186,6 +213,7 @@ def _summarize_source_pipeline_health(now: datetime | None = None) -> dict[str, 
         "status": "attention" if reasons else ("ok" if present else "no_data"),
         "attention": bool(reasons),
         "reasons": reasons,
+        "notes": notes,
         "journals": journals,
     }
 
@@ -671,27 +699,17 @@ def _recommendations(
             "action": "journal의 실패 사유 코드와 복구 대기 operation을 확인하고, 자동 실행 로그·타이머를 복구하세요.",
         })
 
-    unlinked = int(curation_section.get("actionable_unlinked_count") or 0)
-    unlinked_total = int(curation_section.get("source_digest_unlinked_count") or 0)
+    # source_digest → 판단 카드 자동 증류는 은퇴했다(reports/wiki_distillation.py 문서 참고). 미연결
+    # source_digest 수는 curation_health 에 데이터로만 남기고, 운영자가 실제로 손댈 수 있는 것 —
+    # 원문 출처 없이 reviewed/stable 로 올라간 문서 — 만 권장 액션으로 낸다.
     promoted_missing = int(wiki_section.get("source_missing_for_promoted_count") or 0)
-    if unlinked or promoted_missing:
-        detail_bits = []
-        if unlinked:
-            detail_bits.append(f"처리 대상 source_digest {unlinked}개가 judgment page로 연결되지 않음")
-            skipped = int(curation_section.get("intentional_skip_count") or 0)
-            if skipped:
-                detail_bits.append(f"의도적 스킵 {skipped}개 제외 (전체 미연결 {unlinked_total}개)")
-            pending = int(curation_section.get("distillation_pending_count") or 0)
-            if pending:
-                detail_bits.append(f"증류 대기 {pending}개")
-        if promoted_missing:
-            detail_bits.append(f"reviewed/stable {promoted_missing}개가 원문 출처 부족")
+    if promoted_missing:
         recs.append({
             "priority": 2,
             "category": "curation",
-            "title": "큐레이션 승격 경로 보강",
-            "detail": " · ".join(detail_bits),
-            "action": "증류 크론이 대기 source_digest를 검토하도록 두고, 기존 judgment 링크는 보존·복구하세요.",
+            "title": "승격 문서 원문 출처 보강",
+            "detail": f"reviewed/stable {promoted_missing}개가 원문 출처 부족",
+            "action": "원문 출처를 붙이거나, 근거를 대지 못하는 문서는 draft 로 되돌리세요.",
         })
 
     stale_count = int(wiki_section.get("stale_count") or 0)
@@ -831,6 +849,7 @@ def format_pipeline_health_report(report: dict[str, Any]) -> str:
         lines.append(
             f"원문 파이프라인: {pipeline_section.get('status', 'unknown')}"
             + "".join(f"\n- {reason}" for reason in (pipeline_section.get("reasons") or [])[:5])
+            + "".join(f"\n- (정보) {note}" for note in (pipeline_section.get("notes") or [])[:3])
         )
     lines.append("")
     lines.append("권장 액션:")

@@ -228,10 +228,11 @@ def main() -> int:
         if args.all_pages
         else run(dry_run=args.dry_run, limit=args.limit)
     )
+    remaining = f", 잔여 {result['remaining']}건" if "remaining" in result else ""
     logger.info(
-        "위키 백필 완료: 후보 %d건, 갱신 %d건, 실패 %d건, 잔여 %s건 (dry_run=%s)",
+        "위키 백필 완료: 후보 %d건, 갱신 %d건, 실패 %d건%s (dry_run=%s)",
         result["candidates_considered"], len(result["updated"]), len(result["failed"]),
-        result.get("remaining", "미집계"), result["dry_run"],
+        remaining, result["dry_run"],
     )
     return 0
 

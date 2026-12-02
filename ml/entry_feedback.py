@@ -1092,6 +1092,17 @@ _DECISION_TIME_KEYS = ("decision_ts", "snapshot_ts", "date", "asof_date")
 _OUTCOME_AVAILABLE_KEYS = ("available_at", "outcome_available_at", "matured_at", "exit_date")
 
 
+def _parse_snapshot_timestamp(value: object):
+    """'2026-05-12 15:20:00 KST' 형식 스냅샷 시각을 tz-aware Timestamp 로. 해석 불가면 None."""
+    text = str(value or "").strip()
+    if text.endswith(" KST"):
+        text = text[:-4] + "+09:00"
+    try:
+        return pd.Timestamp(text) if text else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _utc_value(value, *, end_of_day: bool = False):
     from ml.purged_split import utc_timestamp
 

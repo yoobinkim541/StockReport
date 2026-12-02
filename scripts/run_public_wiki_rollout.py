@@ -842,10 +842,19 @@ def _run_batch(args, journal, budget_path, now, batch, usage=None, providers=Non
                 }
         safe_io.atomic_write_json(str(journal.root / 'automatic-latest.json'), summary)
         print(json.dumps(summary), flush=True)
+    return _exit_code(results, [*topic_recovery, *source_recovery])
+
+
+# routing_pending 은 다음 실행이 이어받는 정상 재시도 상태다(라이브 2189개 리비전이 최대 6회 안에 풀렸다).
+# 이것까지 실패로 치면 systemd 유닛이 거의 매번 Failed 가 되어 진짜 실패(타임아웃·컴파일 실패)가 묻힌다.
+FAILURE_FIELDS = ('compile_failed', 'effects_pending', 'stale_base', 'topic_failed')
+
+
+def _exit_code(results, recovery_items):
+    """진짜 실패나 미완 복구가 있을 때만 2 — 요약 JSON 은 그대로 둔다."""
     recovery_pending = any(item.get('stage') != 'committed' or any(
-        value != 'done' for value in item.get('effects', {}).values()) for item in [*topic_recovery, *source_recovery])
-    failed = any(item['result'].get(field, 0) for item in results for field in
-                 ('compile_failed', 'routing_pending', 'effects_pending', 'stale_base', 'topic_failed'))
+        value != 'done' for value in item.get('effects', {}).values()) for item in recovery_items)
+    failed = any(item['result'].get(field, 0) for item in results for field in FAILURE_FIELDS)
     return 2 if recovery_pending or failed else 0
 
 

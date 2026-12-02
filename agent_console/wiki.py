@@ -1612,6 +1612,8 @@ def _lint_relational_issues(pages: list[dict]) -> list[dict]:
                 "message": "다른 페이지와 연결이 없습니다.",
             })
 
+    # 종목 하나만 겹치는 쌍은 신호가 약하다 — 라이브에서 missing_cross_ref 8891건 대부분이 이 경우라
+    # 점검 수치가 쓸모없어졌다. 같은 검증 가능한 원문을 인용했거나, 종목 태그가 2개 이상 겹칠 때만 낸다.
     ticker_index: dict[str, list[dict]] = defaultdict(list)
     ref_index: dict[str, list[dict]] = defaultdict(list)
     for page in valid_pages:
@@ -1622,34 +1624,38 @@ def _lint_relational_issues(pages: list[dict]) -> list[dict]:
             if _is_verifiable_source_ref(clean_ref):
                 ref_index[clean_ref].append(page)
 
-    seen_pairs: set[tuple[str, str]] = set()
-    for group in [*ticker_index.values(), *ref_index.values()]:
-        if len(group) < 2 or len(group) > MAX_CROSS_REF_GROUP:
+    shared: dict[tuple[str, str], dict[str, set[str]]] = {}
+    titles: dict[str, str] = {}
+    for signal, index in (("tickers", ticker_index), ("refs", ref_index)):
+        for key, group in index.items():
+            if len(group) < 2 or len(group) > MAX_CROSS_REF_GROUP:
+                continue
+            for i in range(len(group)):
+                for j in range(i + 1, len(group)):
+                    left_id = _clean(group[i].get("id"), 80)
+                    right_id = _clean(group[j].get("id"), 80)
+                    if not left_id or not right_id or left_id == right_id or right_id in neighbors[left_id]:
+                        continue
+                    titles.setdefault(left_id, _clean(group[i].get("title") or "위키 페이지", 160))
+                    titles.setdefault(right_id, _clean(group[j].get("title") or "위키 페이지", 160))
+                    pair = (left_id, right_id) if left_id < right_id else (right_id, left_id)
+                    shared.setdefault(pair, {"tickers": set(), "refs": set()})[signal].add(key)
+
+    for (left_id, right_id), signals in shared.items():
+        if not signals["refs"] and len(signals["tickers"]) < 2:
             continue
-        for i in range(len(group)):
-            for j in range(i + 1, len(group)):
-                left, right = group[i], group[j]
-                left_id = _clean(left.get("id"), 80)
-                right_id = _clean(right.get("id"), 80)
-                if not left_id or not right_id or left_id == right_id:
-                    continue
-                pair = tuple(sorted((left_id, right_id)))
-                if pair in seen_pairs:
-                    continue
-                if right_id in neighbors[left_id]:
-                    continue
-                seen_pairs.add(pair)
-                left_title = _clean(left.get("title") or "위키 페이지", 160)
-                right_title = _clean(right.get("title") or "위키 페이지", 160)
-                issues.append({
-                    "code": "missing_cross_ref",
-                    "severity": "warning",
-                    "page_id": left_id,
-                    "related_page_id": right_id,
-                    "title": f"{left_title} / {right_title}",
-                    "message": f"'{left_title}'와(과) '{right_title}'가 태그·출처를 공유하지만 서로 연결되어 있지 않습니다.",
-                    "suggested": "review_link",
-                })
+        left_title, right_title = titles[left_id], titles[right_id]
+        reason = ("같은 원문을 인용하지만" if signals["refs"]
+                  else f"종목 {len(signals['tickers'])}개를 함께 다루지만")
+        issues.append({
+            "code": "missing_cross_ref",
+            "severity": "warning",
+            "page_id": left_id,
+            "related_page_id": right_id,
+            "title": f"{left_title} / {right_title}",
+            "message": f"'{left_title}'와(과) '{right_title}'가 {reason} 서로 연결되어 있지 않습니다.",
+            "suggested": "review_link",
+        })
     return issues
 
 
@@ -2495,32 +2501,41 @@ def _merge_provenance_children(target: dict, event_id: str, *, refs: list[str], 
     return rows
 
 
+class _MergeRefused(ValueError):
+    """병합을 손실 없이 할 수 없는 이유 — 호출자는 None 만 보므로 _merge_pages 가 이 사유를 로그로 남긴다."""
+
+
 def _plan_merge(records: list[dict], source_ids: list[str], target_id: str, llm_synthesis: str,
-                *, reason: str) -> dict | None:
-    """Build every record a merge changes, or None when it cannot be lossless."""
+                *, reason: str) -> dict:
+    """Build every record a merge changes, or raise _MergeRefused when it cannot be lossless."""
     by_id = {row["id"]: row for row in records}
     page_ids = [target_id, *source_ids]
-    if any(page_id not in by_id or not _is_wiki_record(by_id[page_id]) for page_id in page_ids):
-        return None
+    missing = [page_id for page_id in page_ids if page_id not in by_id or not _is_wiki_record(by_id[page_id])]
+    if missing:
+        raise _MergeRefused(f"page_missing:{','.join(missing)}")
     all_pages = [_record_to_page(by_id[page_id]) for page_id in page_ids]
     target, sources = all_pages[0], all_pages[1:]
     if any(page["status"] == "archived" for page in all_pages):
-        return None
-    if any(page["surface"] != target["surface"] or page["kind"] != target["kind"] for page in sources):
-        return None
-    if merge_trust_blocker(all_pages):
-        return None
+        raise _MergeRefused("page_archived")
+    for page in sources:
+        if page["surface"] != target["surface"] or page["kind"] != target["kind"]:
+            raise _MergeRefused(f"surface_or_kind_mismatch:{page['id']}={page['surface']}/{page['kind']}"
+                                f" target={target['surface']}/{target['kind']}")
+    blocker = merge_trust_blocker(all_pages)
+    if blocker:
+        raise _MergeRefused(f"trust:{blocker}")
     snapshots = [semantic_snapshot(page_id, records=records) for page_id in page_ids]
     families = [{snap["page_id"], *(child["id"] for child in snap["children"])} for snap in snapshots]
     if len(set().union(*families)) != sum(len(family) for family in families):
-        return None  # one document already contains another
+        raise _MergeRefused("document_contains_another")
     # Trust is judged over every record whose text the merged document absorbs: the
     # parents and their content children. Provenance-only children hold reference and
     # claim ledgers, not prose, and keep their storage status (draft) regardless.
     trust_pages = [*all_pages, *(child for snap in snapshots for child in snap["children"]
                                  if not child["raw"].get("provenance_only"))]
-    if merge_trust_blocker(trust_pages):
-        return None
+    blocker = merge_trust_blocker(trust_pages)
+    if blocker:
+        raise _MergeRefused(f"child_trust:{blocker}")
     target_children = snapshots[0]["children"]
     target_content = [child for child in target_children if not child["raw"].get("provenance_only")]
     target_provenance = [child for child in target_children if child["raw"].get("provenance_only")]
@@ -2537,7 +2552,7 @@ def _plan_merge(records: list[dict], source_ids: list[str], target_id: str, llm_
     oversized = len(merged_body) > WIKI_BODY_LIMIT
     if oversized and (target["parent_page_id"]
                       or any(str(tag).startswith("split_from:") for tag in target["tags"])):
-        return None  # re-splitting a child would rewrite its ancestry
+        raise _MergeRefused("oversized_child_target")  # re-splitting a child would rewrite its ancestry
 
     claims = _merge_claim_ledgers(
         (page.get("source_knowledge") or {}).get("claims") or []
@@ -2608,7 +2623,7 @@ def _plan_merge(records: list[dict], source_ids: list[str], target_id: str, llm_
     if oversized:
         upserts = _prepare_split_records(payload, records=records)
         if not upserts:
-            return None
+            raise _MergeRefused("split_failed")
         next(row for row in upserts if row["id"] == target_id)["merge_event_id"] = event_id
     else:
         upserts = [_build_wiki_record(payload, existing=target),
@@ -2645,12 +2660,12 @@ def _plan_merge(records: list[dict], source_ids: list[str], target_id: str, llm_
     ids = [row["id"] for row in upserts]
     family_ids = set().union(*families)
     if len(set(ids)) != len(ids):
-        return None
+        raise _MergeRefused("duplicate_record_ids")
     for row_id in ids:
         old = by_id.get(row_id)
         if (old is not None and row_id not in family_ids and old.get("parent_page_id") != target_id
                 and f"split_from:{target_id}" not in (old.get("tags") or [])):
-            return None  # a generated child identity belongs to an unrelated page
+            raise _MergeRefused(f"child_id_collision:{row_id}")  # a generated identity belongs to another page
     expected_ids = list(dict.fromkeys([*page_ids, *ids]))
     return {
         "upserts": upserts,
@@ -2682,15 +2697,18 @@ def _merge_pages(
         if _clean(sid, 80) and _clean(sid, 80) != target_id
     ))
     if not target_id or not source_ids or len(source_ids) > MAX_MERGE_SOURCES:
+        logger.warning("위키 병합 거부 target=%s sources=%s: invalid_request", target_id, source_ids)
         return None
     try:
         records = shared_memory._read_jsonl_checked(shared_memory._paths()["events"])
         plan = _plan_merge(records, source_ids, target_id, llm_synthesis, reason=reason)
-        if plan is None:
-            return None
         for row in plan["snapshots"]:
             _snapshot_page_revision(row)
-    except (AttributeError, KeyError, TypeError, ValueError):
+    except _MergeRefused as exc:
+        logger.warning("위키 병합 거부 target=%s sources=%s: %s", target_id, source_ids, exc)
+        return None
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        logger.warning("위키 병합 거부 target=%s sources=%s: %s: %s", target_id, source_ids, type(exc).__name__, exc)
         return None
     applied = shared_memory.guarded_batch_upsert(
         upserts=plan["upserts"], expected=plan["expected"], fingerprint=_source_fingerprint,
@@ -2698,6 +2716,7 @@ def _merge_pages(
     )
     _CACHE.clear()
     if applied.get("status") != "applied":
+        logger.warning("위키 병합 거부 target=%s sources=%s: batch_%s", target_id, source_ids, applied.get("status"))
         return None
     _append_wiki_log(
         "merge", title=f"merge into {target_id}", page_id=target_id, event_id=plan["event_id"],
