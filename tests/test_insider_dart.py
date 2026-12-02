@@ -114,6 +114,21 @@ def test_dart_extract_major_accounts_prefers_consolidated():
     assert fin["eps"] == 5432.0
 
 
+def test_dart_quarterly_report_exposes_year_to_date_and_prior_year_cumulative():
+    raw = [  # 3분기보고서: thstrm=7~9월, *_add=1~9월 누적
+        {"account_nm": "매출액", "fs_div": "CFS", "sj_div": "IS", "thstrm_amount": "195",
+         "thstrm_add_amount": "500", "frmtrm_amount": "86", "frmtrm_add_amount": "240"},
+        {"account_nm": "당기순이익(손실)", "fs_div": "CFS", "sj_div": "IS", "thstrm_amount": "75",
+         "thstrm_add_amount": "194", "frmtrm_amount": "12", "frmtrm_add_amount": "26"},
+        {"account_nm": "자본총계", "fs_div": "CFS", "sj_div": "BS", "thstrm_amount": "614"},
+    ]
+    fin = dart._extract_major_accounts([dart._normalize_account_row(r) for r in raw])
+
+    assert (fin["net_income"], fin["net_income_cum"], fin["net_income_cum_prior"]) == (75.0, 194.0, 26.0)
+    assert (fin["revenue_cum"], fin["revenue_cum_prior"]) == (500.0, 240.0)
+    assert fin["operating_income_cum"] is None
+
+
 def test_dart_financial_accounts_graceful_without_key(monkeypatch):
     monkeypatch.delenv("DART_API_KEY", raising=False)
     monkeypatch.setattr(dart, "_load_env", lambda: None)

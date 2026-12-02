@@ -69,9 +69,24 @@ def companyfacts(ticker: str, *, cik: str | None = None) -> dict | None:
         return None
 
 
-def _annual_series(cf: dict, concepts: list[str], asof: str | None, *, agg: str = "first") -> list[tuple]:
-    """us-gaap 연간(FY) 값 [(end, val)] 시간순 — asof 이하 종료기간만(무룩어헤드).
+# 10-K 에는 연간 값 외에 분기(4Q 단독)·누적 비교값도 fp=FY 로 실린다 — 손익(기간) 항목은 기간 길이로 거른다.
+_ANNUAL_DAYS = (350, 380)
 
+
+def _is_annual_duration(start: str | None, end: str) -> bool:
+    import datetime as _dt
+    try:
+        days = (_dt.date.fromisoformat(end) - _dt.date.fromisoformat(start)).days
+    except (TypeError, ValueError):
+        return False
+    return _ANNUAL_DAYS[0] <= days <= _ANNUAL_DAYS[1]
+
+
+def _annual_series(cf: dict, concepts: list[str], asof: str | None, *, agg: str = "first") -> list[tuple]:
+    """us-gaap 연간(FY) 값 [(end, val)] 시간순 — asof 이하 종료기간만(무룩어헤드), 결산일당 1개.
+
+    기간 항목(start 있음: 매출·순이익)은 350~380일짜리만 연간으로 본다. 잔액 항목(start 없음: 자산·부채·
+    자본)은 10-K 의 결산일 시점값. 같은 결산일이 여러 공시에 있으면 나중 공시(정정 반영) 값 — asof 이전 공시 우선.
     agg='first': 첫 매칭 concept 만(단일 항목 — 순이익/자산/부채).
     agg='max'  : 전 concept 종합해 end 별 **최댓값**(총매출 — 'Revenues'가 부분값/세그먼트일 때 방지 +
                  연도별 concept 전환(2018 ASC606) 호환).
@@ -80,22 +95,30 @@ def _annual_series(cf: dict, concepts: list[str], asof: str | None, *, agg: str 
 
     def _iter(c):
         usd = (facts.get(c) or {}).get("units", {}).get("USD") or []
+        by_end: dict[str, tuple[tuple, float]] = {}
         for it in usd:
             if it.get("fp") != "FY" or it.get("form") not in ("10-K", "10-K/A", "20-F"):
                 continue
             end, val = it.get("end"), it.get("val")
             if end is None or val is None or (asof and end > str(asof)[:10]):
                 continue
-            yield end, float(val)
+            if "start" in it and not _is_annual_duration(it.get("start"), end):
+                continue
+            filed = str(it.get("filed") or "")
+            # 같은 결산일 중복: asof 이전 공시를 우선(정정 공시 룩어헤드 방지), 그 안에서는 최신 공시.
+            rank = (not (asof and filed > str(asof)[:10]), filed)
+            if end not in by_end or rank >= by_end[end][0]:
+                by_end[end] = (rank, float(val))
+        return {end: val for end, (_, val) in by_end.items()}
 
     if agg == "max":
-        by_end = {}
+        merged: dict[str, float] = {}
         for c in concepts:
-            for end, val in _iter(c):
-                by_end[end] = max(by_end.get(end, float("-inf")), val)
-        return sorted(by_end.items())
+            for end, val in _iter(c).items():
+                merged[end] = max(merged.get(end, float("-inf")), val)
+        return sorted(merged.items())
     for c in concepts:
-        seen = {end: val for end, val in _iter(c)}
+        seen = _iter(c)
         if seen:
             return sorted(seen.items())
     return []

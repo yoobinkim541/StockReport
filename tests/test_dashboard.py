@@ -251,6 +251,51 @@ def test_company_analysis_summary_risk_case():
     assert any("부채/자산" in x for x in s["risks"])
 
 
+def test_company_analysis_summary_reads_valuation_off_forward_eps_in_an_earnings_jump():
+    """삼성전자 실측: 연간 EPS 7,732 → PER 22, RIM −50% 이지만 선행 EPS 45,515 (선행 PER 3.8)."""
+    m = {"per": 45.0, "forward_pe": 3.8, "eps_ttm": 7732, "eps_fwd": 45515, "roe": 0.09, "market_type": "kr"}
+    s = data.company_analysis_summary(m, {"rev_yoy": 0.1}, {"upside_pct": -50.0})
+
+    assert not any("PER" in x or "RIM" in x for x in s["risks"])
+    assert any(x.startswith("선행 EPS +489%") for x in s["positives"])
+    assert s["checks"][0].startswith("RIM -50%는 트레일링 ROE 기준")
+    # 선행 EPS 가 트레일링과 비슷하면 기존 규칙 그대로.
+    flat = data.company_analysis_summary({**m, "eps_fwd": 8000}, {"rev_yoy": 0.1}, {"upside_pct": -50.0})
+    assert "PER 45.0x 부담" in flat["risks"] and "RIM 하방 -50%" in flat["risks"]
+
+
+def test_company_analysis_summary_skips_the_debt_rule_for_financials():
+    tr = {"debt_to_assets": 0.92}
+    assert any("부채/자산" in x for x in data.company_analysis_summary({"roe": 0.16}, tr)["risks"])
+    bank = data.company_analysis_summary({"roe": 0.16}, tr, financial=True)
+    assert bank["risks"] == ["특이 위험 제한적"] and bank["verdict"] == "양호"
+    assert any("자본적정성" in x for x in bank["checks"])
+
+
+def test_is_financial_sector_uses_the_static_sector_seeds():
+    assert data.is_financial_sector("JPM") is True
+    assert data.is_financial_sector("105560.KS") is True       # KB금융 — 은행
+    assert data.is_financial_sector("005930.KS") is False
+    assert data.is_financial_sector("NVDA") is False
+
+
+def test_market_specific_items_replace_placeholders_and_drive_the_verdict():
+    pos, risk = data.kr_signal_items({"target_upside_pct": -15.0, "revision_momentum": -0.1}, {"accum_score": 70})
+    assert pos == ["매집 70.0"] and risk == ["목표가 괴리 -15%", "리비전 -0.10"]
+
+    s = data.company_analysis_summary({}, {}, {}, extra_positives=pos, extra_risks=risk)
+    assert s["positives"] == ["매집 70.0"]
+    assert s["risks"] == ["목표가 괴리 -15%", "리비전 -0.10"]
+    assert s["verdict"] == "주의 우선"
+
+
+def test_analyst_stance_falls_back_to_the_average_opinion():
+    assert data.analyst_stance({"rec_buy": 10, "rec_hold": 2, "rec_sell": 1}) == ("매수 우세", "up")
+    assert data.analyst_stance({"recomm_mean": 4.0}) == ("매수 우세 (4.0/5)", "up")
+    assert data.analyst_stance({"recomm_mean": 3.0}) == ("중립 (3.0/5)", None)
+    assert data.analyst_stance({}) == ("데이터 없음", None)
+
+
 def test_rsi_none_on_short():
     import pandas as pd
     assert data.rsi(pd.Series([1, 2, 3])) is None

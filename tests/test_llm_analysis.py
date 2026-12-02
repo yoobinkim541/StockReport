@@ -165,6 +165,26 @@ def test_analysis_fallback_payload_uses_percent_scale_roe_and_div_yield():
     assert "ROE 34.0%" in payload["valuation"]
 
 
+def test_analysis_fallback_sums_fractional_news_directions():
+    news = [{"방향(-1~1)": 0.6, "유형": "실적"}, {"direction": 0.5, "유형": "수주"}, {"방향(-1~1)": -0.3}]
+    payload = la._analysis_fallback_payload("NVDA", "NVIDIA", {"최근뉴스": news})
+    assert any("뉴스" in b and "우호적" in b for b in payload["bulls"])
+
+    negative = [{"방향(-1~1)": -0.6, "유형": "규제"}, {"direction": 0.2}]
+    payload = la._analysis_fallback_payload("NVDA", "NVIDIA", {"최근뉴스": negative})
+    assert any("뉴스" in b and "부담" in b for b in payload["bears"])
+
+
+def test_analysis_fallback_counts_analyst_coverage_only_when_the_view_is_positive():
+    def bulls(cons):
+        return la._analysis_fallback_payload("X", "X", {"현재가": 100.0, "컨센서스": cons})["bulls"]
+
+    assert any("애널리스트 12명" in b for b in bulls({"n_analysts": 12, "rec_buy": 9, "rec_sell": 1}))
+    assert not any("애널리스트" in b for b in bulls({"n_analysts": 12, "rec_buy": 1, "rec_hold": 3, "rec_sell": 5}))
+    assert not any("애널리스트" in b for b in bulls({"n_analysts": 12, "target_mean": 80.0}))
+    assert any("애널리스트 12명" in b for b in bulls({"n_analysts": 12, "recomm_mean": 4.1}))
+
+
 def test_briefing_cron_pure_parts():
     """크론 순수부 — 메시지 빌더(정직 라벨·4000자)·포트 facts 조립."""
     from crons import daily_ai_briefing as dab

@@ -116,3 +116,35 @@ def test_fundamental_trends_roe():
     assert f["roe_chg_3y"] == pytest.approx(0.10)        # 0.20 − 0.10(2022)
     f2 = edgar.fundamental_trends("X", cf={})
     assert f2["roe"] is None and f2["roe_chg_3y"] is None
+
+
+def test_fundamental_trends_counts_only_full_year_flows_once_per_fiscal_year():
+    """10-K 의 fp=FY 에는 4분기 단독·비교 분기값도 실린다 — 연수·YoY 가 분기값으로 부풀면 안 된다."""
+    from providers import edgar
+
+    def fact(start, end, val, filed):
+        return {"start": start, "end": end, "val": val, "fp": "FY", "form": "10-K", "filed": filed}
+    cf = {"facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": [
+            fact("2024-01-29", "2025-01-26", 130_497, "2025-02-26"),
+            fact("2024-10-28", "2025-01-26", 39_331, "2025-02-26"),      # 4분기 단독
+            fact("2025-01-27", "2026-01-25", 215_938, "2026-02-25"),
+            fact("2025-10-27", "2026-01-25", 68_127, "2026-02-25"),      # 4분기 단독
+            fact("2025-07-28", "2025-10-26", 57_006, "2026-02-25"),      # 분기 비교값
+        ]}},
+        "NetIncomeLoss": {"units": {"USD": [
+            fact("2024-01-29", "2025-01-26", 72_000, "2025-02-26"),
+            fact("2024-01-29", "2025-01-26", 72_880, "2026-02-25"),      # 다음 해 10-K 의 정정 비교값
+            fact("2025-01-27", "2026-01-25", 120_067, "2026-02-25"),
+            fact("2025-10-27", "2026-01-25", 42_960, "2026-02-25"),
+        ]}},
+    }}}
+
+    rev = edgar._annual_series(cf, edgar._REVENUE_CONCEPTS, None, agg="max")
+    ni = edgar._annual_series(cf, edgar._NI_CONCEPTS, None)
+    assert rev == [("2025-01-26", 130_497.0), ("2026-01-25", 215_938.0)]
+    assert ni == [("2025-01-26", 72_880.0), ("2026-01-25", 120_067.0)]
+    # asof 시점에 아직 없던 정정 공시는 쓰지 않는다.
+    assert edgar._annual_series(cf, edgar._NI_CONCEPTS, "2025-06-01") == [("2025-01-26", 72_000.0)]
+    f = edgar.fundamental_trends("NVDA", cf=cf)
+    assert f["n_years"] == 2 and f["rev_yoy"] == round(215_938 / 130_497 - 1, 4)

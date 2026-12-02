@@ -258,21 +258,114 @@ def technical_score(close) -> dict | None:
         return None
 
 
+# 은행·보험·증권·카드는 예금·보험계약·고객예탁금이 부채라 부채/자산 75%+ 가 정상 영업 구조다.
+_KR_FINANCIAL_SECTORS = frozenset({"은행", "생명보험", "손해보험", "증권", "카드"})
+_US_FINANCIAL_SECTORS = frozenset({"Financial Services"})
+
+
+def is_financial_sector(ticker: str) -> bool:
+    """정적 섹터 시드(kr200_meta·sp500_meta) 기준 금융업 여부. 시드에 없으면 False."""
+    t = (ticker or "").strip().upper()
+    try:
+        if t.endswith((".KS", ".KQ")):
+            import kr200_meta as meta
+            return meta.SECTOR.get(t.split(".")[0]) in _KR_FINANCIAL_SECTORS
+        import sp500_meta as meta
+        return meta.SECTOR.get(t) in _US_FINANCIAL_SECTORS
+    except Exception:
+        return False
+
+
+def kr_signal_items(consensus: dict | None, accum: dict | None) -> tuple[list[str], list[str]]:
+    """국내 종목 전용 강점·위험 항목 — 컨센서스 목표가 여력·리비전·매집 점수."""
+    c, acc = consensus or {}, accum or {}
+    positives: list[str] = []
+    risks: list[str] = []
+    upside = _try_float(c.get("target_upside_pct"))
+    if upside is not None:
+        if upside >= 10:
+            positives.append(f"목표가 여력 {upside:+.0f}%")
+        elif upside <= -10:
+            risks.append(f"목표가 괴리 {upside:+.0f}%")
+    rev = _try_float(c.get("revision_momentum"))
+    if rev is not None:
+        if rev >= 0.05:
+            positives.append(f"리비전 {rev:+.2f}")
+        elif rev <= -0.05:
+            risks.append(f"리비전 {rev:+.2f}")
+    score = _try_float(acc.get("accum_score"))
+    if score is not None:
+        if score >= 60:
+            positives.append(f"매집 {score:.1f}")
+        elif score <= 45:
+            risks.append(f"매집 {score:.1f}")
+    return positives, risks
+
+
+def analyst_stance(consensus: dict | None) -> tuple[str, str | None]:
+    """애널리스트 시각 (라벨, 톤 up/down/None). 의견 분포가 있으면 분포로, 없으면 평균 의견(1~5, 5=적극매수)으로."""
+    c = consensus or {}
+    counts = {k: int(_try_float(c.get(f"rec_{k}")) or 0) for k in ("strong_sell", "sell", "hold", "buy", "strong_buy")}
+    if sum(counts.values()) > 0:
+        buyers = counts["buy"] + counts["strong_buy"]
+        sellers = counts["sell"] + counts["strong_sell"]
+        if buyers > sellers + counts["hold"]:
+            return "매수 우세", "up"
+        if sellers > buyers:
+            return "보수적", "down"
+        return "중립", None
+    mean = _try_float(c.get("recomm_mean"))
+    if mean is None:
+        return "데이터 없음", None
+    if mean >= 3.5:
+        return f"매수 우세 ({mean:.1f}/5)", "up"
+    if mean < 2.5:
+        return f"보수적 ({mean:.1f}/5)", "down"
+    return f"중립 ({mean:.1f}/5)", None
+
+
+def summary_verdict(positives: list, risks: list) -> str:
+    if len(risks) >= 2:
+        return "주의 우선"
+    if positives and risks:
+        return "선별 관찰"
+    if positives:
+        return "양호"
+    return "데이터 확인 필요"
+
+
+# 선행 EPS 가 트레일링보다 이만큼 이상 높으면 트레일링 기반 판단(PER·RIM)을 "실적 급변 구간"으로 본다.
+FORWARD_GROWTH_OVERRIDE = 0.20
+
+
 def company_analysis_summary(metrics: dict | None, trends: dict | None = None,
-                             intrinsic: dict | None = None) -> dict:
-    """기업 분석 첫 화면용 요약. 입력 dict만 쓰는 순수 판단 레이어."""
+                             intrinsic: dict | None = None, *, financial: bool = False,
+                             extra_positives: list[str] | tuple = (),
+                             extra_risks: list[str] | tuple = ()) -> dict:
+    """기업 분석 첫 화면용 요약. 입력 dict만 쓰는 순수 판단 레이어.
+
+    financial: 금융업이면 부채/자산 규칙을 건너뛴다. extra_*: 시장별 추가 항목(국내 목표가·매집 등) —
+    앞에 붙이고 판정도 합친 목록으로 계산해 첫 화면과 판정이 어긋나지 않게 한다.
+    """
     m, tr, iv = metrics or {}, trends or {}, intrinsic or {}
-    positives, risks, checks = [], [], []
+    positives, risks, checks = list(extra_positives), list(extra_risks), []
 
     roe = _try_float(m.get("roe"))
     per = _try_float(m.get("per"))
+    fpe = _try_float(m.get("forward_pe"))
     pbr = _try_float(m.get("pbr"))
     eps = _try_float(m.get("eps_ttm"))
+    eps_fwd = _try_float(m.get("eps_fwd"))
     rev_yoy = _try_float(tr.get("rev_yoy"))
     margin = _try_float(tr.get("net_margin"))
     margin_chg = _try_float(tr.get("net_margin_chg"))
     debt = _try_float(tr.get("debt_to_assets"))
     upside = _try_float(iv.get("upside_pct"))
+    # 트레일링 EPS 는 지난 실적, PER·RIM(트레일링 ROE 영속 가정)은 그 위에 서 있다. 컨센서스 선행 EPS 가
+    # 크게 높으면(실적 급증 구간) 트레일링 숫자만으로 "비싸다/하방"을 단정하지 않는다:
+    # 배수 판단은 선행 PER 로 하고, RIM 하방은 위험이 아니라 확인 항목으로 내린다.
+    fwd_growth = eps_fwd / eps - 1 if eps and eps > 0 and eps_fwd and eps_fwd > 0 else None
+    earnings_jump = fwd_growth is not None and fwd_growth >= FORWARD_GROWTH_OVERRIDE
 
     if roe is not None and roe >= 0.15:
         positives.append(f"ROE {roe * 100:.1f}%")
@@ -280,6 +373,8 @@ def company_analysis_summary(metrics: dict | None, trends: dict | None = None,
         positives.append(f"매출 성장 {rev_yoy * 100:+.1f}%")
     if margin is not None and margin > 0.15:
         positives.append(f"순마진 {margin * 100:.1f}%")
+    if earnings_jump:
+        positives.append(f"선행 EPS {fwd_growth * 100:+.0f}%")
     if eps is not None and eps > 0:
         positives.append("EPS 흑자")
     if upside is not None and upside >= 10:
@@ -287,21 +382,29 @@ def company_analysis_summary(metrics: dict | None, trends: dict | None = None,
 
     if m.get("per_status") == "loss" or (eps is not None and eps <= 0):
         risks.append("적자 또는 EPS 비양수")
-    if per is not None and per >= 40:
+    if earnings_jump and fpe is not None:
+        if fpe >= 40:
+            risks.append(f"선행 PER {fpe:.1f}x 부담")
+    elif per is not None and per >= 40:
         risks.append(f"PER {per:.1f}x 부담")
     if rev_yoy is not None and rev_yoy < 0:
         risks.append(f"매출 역성장 {rev_yoy * 100:+.1f}%")
-    if debt is not None and debt >= 0.75:
+    if debt is not None and debt >= 0.75 and not financial:
         risks.append(f"부채/자산 {debt * 100:.0f}%")
     if pbr is not None and pbr >= 5 and (roe is None or roe < 0.15):
         risks.append(f"PBR {pbr:.1f}x 대비 ROE 낮음")
     if margin_chg is not None and margin_chg < -0.03:
         risks.append(f"순마진 악화 {margin_chg * 100:+.1f}%p")
     if upside is not None and upside <= -10:
-        risks.append(f"RIM 하방 {upside:+.0f}%")
+        if earnings_jump:
+            checks.append(f"RIM {upside:+.0f}%는 트레일링 ROE 기준 — 선행 실적 미반영")
+        else:
+            risks.append(f"RIM 하방 {upside:+.0f}%")
 
     if m.get("market_type") == "kr":
         checks.append("DART 기준연도·마캡 기준일 확인")
+    if financial:
+        checks.append("금융업 — 부채비율 대신 자본적정성 확인")
     if not m:
         checks.append("밸류에이션 데이터 소스 확인")
     if not tr:
@@ -309,18 +412,9 @@ def company_analysis_summary(metrics: dict | None, trends: dict | None = None,
     checks.append("다음 실적·가이던스 확인")
     checks.append("최근 공시·뉴스 확인")
 
-    if risks and len(risks) >= 2:
-        verdict = "주의 우선"
-    elif positives and risks:
-        verdict = "선별 관찰"
-    elif positives:
-        verdict = "양호"
-    else:
-        verdict = "데이터 확인 필요"
-
     return {
-        "verdict": verdict,
-        "positives": positives[:3] or ["뚜렷한 강점 데이터 부족"],
+        "verdict": summary_verdict(positives, risks),
+        "positives": positives[:4] or ["뚜렷한 강점 데이터 부족"],
         "risks": risks[:4] or ["특이 위험 제한적"],
         "checks": list(dict.fromkeys(checks))[:3],
     }

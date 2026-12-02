@@ -467,6 +467,7 @@ def test_ticker_analysis_context_collects_kr_deep_signals(monkeypatch):
     )
     monkeypatch.setattr(ticker.cached, "valuation", lambda t: {
         "metrics": {"market_type": "kr", "source": "DART+marcap", "fiscal_year": 2025,
+                     "earnings_basis": "TTM (2026 반기 누적 반영)",
                      "confidence": "high", "per": 12.0, "forward_pe": 9.5, "pbr": 1.1,
                      "roe": 0.18, "eps_ttm": 5000, "eps_fwd": 5600, "market_cap": 1_000_000,
                      "net_income": 80_000, "equity": 450_000, "bps": 20000,
@@ -497,7 +498,7 @@ def test_ticker_analysis_context_collects_kr_deep_signals(monkeypatch):
     assert ctx["is_kr"] is True
     assert ctx["band"]["median"] is not None
     assert ctx["band"]["n"] >= 2
-    assert any("전자공시" in c for c in ctx["summary"]["checks"])
+    assert "전자공시 TTM (2026 반기 누적 반영)" in ctx["summary"]["checks"]
     assert any("네이버" in c for c in ctx["summary"]["checks"])
     assert any("목표가" in p for p in ctx["summary"]["positives"])
     assert any("매집" in p for p in ctx["summary"]["positives"])

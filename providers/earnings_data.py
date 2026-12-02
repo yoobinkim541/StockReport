@@ -294,15 +294,21 @@ def consensus(ticker: str, *, _t=None) -> dict:
         return out
     if is_kr(ticker) and _t is None:
         # yfinance 의 KR 목표가·추정치는 실제와 어긋나 신뢰불가 → Naver(국내 증권사
-        # 컨센서스)로 대체. 리비전·분포 등 미제공 필드는 None 유지(소비자 graceful).
+        # 컨센서스)로 대체. Naver 는 애널리스트 수·의견 분포·리비전을 주지 않으므로 그 필드는
+        # None 유지(소비자는 "데이터 없음"으로 표시). 목표가 여력은 최신 국내 가격으로 계산.
         try:
-            from providers import naver_consensus
+            from providers import kr_fundamentals, naver_consensus
             nv = naver_consensus.summary(ticker)
             if nv.get("target_mean"):
                 out["target_mean"] = nv["target_mean"]
                 out["eps_fwd_avg"] = (nv.get("fwd") or {}).get("eps")
                 out["recomm_mean"] = nv.get("recomm_mean")
                 out["source"] = "naver"
+                price, price_source = kr_fundamentals.latest_price(ticker)
+                if price:
+                    out["target_upside_pct"] = round((nv["target_mean"] / price - 1.0) * 100.0, 1)
+                    out["price"] = price
+                    out["price_source"] = price_source
                 return out
         except Exception as e:
             logger.debug("KR Naver 컨센서스 실패 %s: %s", ticker, e)

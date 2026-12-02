@@ -148,6 +148,9 @@ def _normalize_account_row(row: dict) -> dict:
         "thstrm_amount": _amount(row.get("thstrm_amount")),
         "frmtrm_amount": _amount(row.get("frmtrm_amount")),
         "bfefrmtrm_amount": _amount(row.get("bfefrmtrm_amount")),
+        # 분기·반기 보고서 손익: thstrm_amount = 해당 3개월, *_add_amount = 연초부터 누적.
+        "thstrm_add_amount": _amount(row.get("thstrm_add_amount")),
+        "frmtrm_add_amount": _amount(row.get("frmtrm_add_amount")),
         "currency": (row.get("currency") or "").strip(),
         "raw": row,
     }
@@ -192,30 +195,47 @@ def _find_account(rows: list[dict], aliases: tuple[str, ...], *, sj_div: str | N
     return None
 
 
+def _first_present(*values):
+    return next((v for v in values if v is not None), None)
+
+
 def _extract_major_accounts(rows: list[dict]) -> dict:
-    """정규화 row list → KR 펀더멘털 핵심 계정. 연결 우선."""
+    """정규화 row list → KR 펀더멘털 핵심 계정. 연결 우선.
+
+    손익 계정은 *_cum(당기 연초 누적)·*_cum_prior(전년 동기 누적)도 낸다 — 사업보고서는 연간 값,
+    분기·반기 보고서는 누적값이라 TTM(직전 연간 + 당기 누적 − 전년 동기 누적) 계산에 쓴다.
+    """
     rows = _prefer_statement_rows(rows)
 
-    def val(key, sj=None):
+    def find(*candidates):
+        for key, sj in candidates:
+            r = _find_account(rows, _ACCOUNT_ALIASES[key], sj_div=sj)
+            if r is not None and r.get("thstrm_amount") is not None:
+                return r
+        return None
+
+    def val(key, sj):
         r = _find_account(rows, _ACCOUNT_ALIASES[key], sj_div=sj)
         return r.get("thstrm_amount") if r else None
 
-    net_income = val("controlling_net_income", "IS")
-    if net_income is None:
-        net_income = val("controlling_net_income", "CIS")
-    if net_income is None:
-        net_income = val("net_income", "IS")
-    if net_income is None:
-        net_income = val("net_income", "CIS")
+    flows = {
+        "revenue": find(("revenue", "IS"), ("revenue", "CIS")),
+        "operating_income": find(("operating_income", "IS"), ("operating_income", "CIS")),
+        "net_income": find(("controlling_net_income", "IS"), ("controlling_net_income", "CIS"),
+                           ("net_income", "IS"), ("net_income", "CIS")),
+    }
+    out: dict = {}
+    for key, r in flows.items():
+        r = r or {}
+        out[key] = r.get("thstrm_amount")
+        out[f"{key}_cum"] = _first_present(r.get("thstrm_add_amount"), r.get("thstrm_amount"))
+        out[f"{key}_cum_prior"] = _first_present(r.get("frmtrm_add_amount"), r.get("frmtrm_amount"))
 
     equity = val("controlling_equity", "BS")
     if equity is None:
         equity = val("equity", "BS")
 
-    return {
-        "revenue": val("revenue", "IS") or val("revenue", "CIS"),
-        "operating_income": val("operating_income", "IS") or val("operating_income", "CIS"),
-        "net_income": net_income,
+    return out | {
         "equity": equity,
         "assets": val("assets", "BS"),
         "liabilities": val("liabilities", "BS"),

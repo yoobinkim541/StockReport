@@ -291,10 +291,21 @@ def _analysis_fallback_payload(ticker: str, name: str, facts: dict) -> dict:
     n_analysts = _to_float(cons.get("n_analysts"))
     target_mean = _to_float(cons.get("target_mean"))
     revision = _to_float(cons.get("revision_momentum"))
-    if n_analysts is not None:
-        add(bulls, f"애널리스트 {int(n_analysts):d}명이 커버해 컨센서스가 형성돼 있다.")
-    if target_mean is not None and current is not None and current > 0:
-        gap = (target_mean / current - 1.0) * 100.0
+    gap = (target_mean / current - 1.0) * 100.0 if target_mean is not None and current else None
+    if n_analysts:
+        # 커버리지 자체는 방향이 아니다 — 의견이 실제로 우호적일 때만 강세 근거로 센다.
+        buyers = sum(_to_float(cons.get(k)) or 0 for k in ("rec_buy", "rec_strong_buy"))
+        sellers = sum(_to_float(cons.get(k)) or 0 for k in ("rec_sell", "rec_strong_sell"))
+        recomm = _to_float(cons.get("recomm_mean"))           # Naver 1~5, 5=적극매수
+        if buyers or sellers:
+            positive = buyers > sellers
+        elif recomm is not None:
+            positive = recomm >= 3.5
+        else:
+            positive = gap is not None and gap > 0
+        if positive:
+            add(bulls, f"애널리스트 {int(n_analysts):d}명 커버리지에서 의견이 우호적이다.")
+    if gap is not None:
         add(bulls if gap >= 0 else bears,
             f"컨센서스 목표가 평균 {target_mean:.1f}은 현재가 대비 {gap:+.1f}%다.")
     if revision is not None:
@@ -302,18 +313,18 @@ def _analysis_fallback_payload(ticker: str, name: str, facts: dict) -> dict:
             f"리비전 모멘텀 {revision:+.2f}로 추정치 흐름이 {'우호적' if revision >= 0 else '약한'} 편이다.")
 
     if news:
-        dir_sum = 0
+        dir_sum = 0.0
         types: list[str] = []
         for item in news:
-            try:
-                dir_sum += int(_to_float(item.get("방향(-1~1)") if isinstance(item, dict) else None) or
-                               _to_float(item.get("direction")) or 0)
-            except Exception:
-                pass
-            if isinstance(item, dict):
-                typ = str(item.get("유형") or item.get("event_type") or "").strip()
-                if typ:
-                    types.append(typ)
+            if not isinstance(item, dict):
+                continue
+            direction = _to_float(item.get("방향(-1~1)"))
+            if direction is None:
+                direction = _to_float(item.get("direction"))
+            dir_sum += direction or 0.0
+            typ = str(item.get("유형") or item.get("event_type") or "").strip()
+            if typ:
+                types.append(typ)
         uniq = []
         for typ in types:
             if typ not in uniq:

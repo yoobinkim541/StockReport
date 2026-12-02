@@ -96,6 +96,77 @@ def _infer_recent_report_year(today: date | None = None) -> int:
     return today.year - 2 if today < date(today.year, 3, 31) else today.year - 1
 
 
+# 최신순 — 사업연도 다음 해의 가장 최근 정기보고서를 찾는다.
+_INTERIM_REPORTS = (("11014", "3분기"), ("11012", "반기"), ("11013", "1분기"))
+_FLOW_KEYS = ("revenue", "operating_income", "net_income")
+
+
+def ttm_financials(annual: dict, interim: dict) -> dict | None:
+    """TTM 손익 = 직전 사업연도 + 당기 누적 − 전년 동기 누적. 잔액(자본·자산·부채)은 최신 분기말.
+
+    순이익 TTM 을 못 만들면 None(호출자는 연간 값을 쓰고 그렇게 표시).
+    """
+    out: dict = {}
+    for key in _FLOW_KEYS:
+        parts = (annual.get(key), interim.get(f"{key}_cum"), interim.get(f"{key}_cum_prior"))
+        out[key] = parts[0] + parts[1] - parts[2] if None not in parts else None
+    if out["net_income"] is None:
+        return None
+    for key in ("equity", "assets", "liabilities", "fs_div", "fs_nm"):
+        out[key] = interim.get(key) if interim.get(key) is not None else annual.get(key)
+    return out
+
+
+def _latest_interim(ticker: str, year: int) -> tuple[dict, str] | None:
+    """year 사업연도의 가장 최근 분기·반기 보고서 주요계정. 아직 공시 전이면 None."""
+    for reprt_code, label in _INTERIM_REPORTS:
+        src = dart.major_financials(ticker, year=year, reprt_code=reprt_code)
+        if not src.get("error") and src.get("financials"):
+            return src["financials"], label
+    return None
+
+
+def _live_price(ticker: str, code: str) -> tuple[float, str] | None:
+    """밸류에이션용 최신 국내 가격: 실시간 캐시 → 한국투자 REST → yfinance. 모두 실패면 None.
+
+    marcap 스냅샷은 며칠씩 늦어(주 2회 갱신 데이터셋) 급등락 구간에 PER·PBR 이 크게 틀어진다.
+    """
+    try:
+        from providers import market_data
+        price = market_data._realtime_current(ticker)
+        if price:
+            return float(price), "realtime"
+    except Exception:
+        pass
+    try:
+        from providers import kis_quote
+        quote = kis_quote.get_quote(code)
+        if quote and quote.get("price"):
+            return float(quote["price"]), "kis"
+    except Exception:
+        pass
+    from providers.intrinsic import _spot_price
+    price = _spot_price(ticker)
+    return (price, "yfinance") if price else None
+
+
+def _snapshot_row(ticker: str, code: str, asof: str | None = None):
+    mkt = "KOSDAQ" if str(ticker).upper().endswith(".KQ") else ""
+    return _latest_marcap_row(code, asof=asof, market=mkt)
+
+
+def latest_price(ticker: str) -> tuple[float | None, str | None]:
+    """최신 국내 가격과 출처. 실시간·시세 API 가 모두 실패하면 marcap 스냅샷 종가."""
+    code = dart.stock_code(ticker)
+    if not code:
+        return None, None
+    live = _live_price(ticker, code)
+    if live:
+        return live
+    close = _marcap_values(_snapshot_row(ticker, code)).get("close")
+    return (close, "marcap") if close else (None, None)
+
+
 def valuation_metrics(
     ticker: str,
     *,
@@ -104,13 +175,18 @@ def valuation_metrics(
     financials: dict | None = None,
     marcap_row: dict | None = None,
 ) -> dict:
-    """국내 종목 PER/PBR/PSR/ROE/EPS. DART·marcap 실패 시 기존 shape 유지."""
+    """국내 종목 PER/PBR/PSR/ROE/EPS. DART·marcap 실패 시 기존 shape 유지.
+
+    손익은 가능하면 TTM(최신 분기보고서 누적 반영), 아니면 연간 — 어느 쪽인지 eps_label·earnings_basis 로 표시.
+    주식수는 marcap 스냅샷, 가격은 최신 시세(_live_price) 우선. financials·marcap_row 주입 시 네트워크 없음.
+    """
     out = _empty(ticker)
     code = dart.stock_code(ticker)
     if not code:
         out["error"] = "KR 종목 아님"
         return out
 
+    basis = None
     if financials is None:
         year = year or _infer_recent_report_year()
         src = dart.major_financials(ticker, year=year)
@@ -128,15 +204,32 @@ def valuation_metrics(
             "fs_div": financials.get("fs_div"),
             "fs_nm": financials.get("fs_nm"),
         })
+        interim = _latest_interim(ticker, out["fiscal_year"] + 1)
+        ttm = ttm_financials(financials, interim[0]) if interim else None
+        if ttm:
+            financials = ttm
+            basis = f"{out['fiscal_year'] + 1} {interim[1]}"
     else:
         out["fiscal_year"] = year
         out["fs_div"] = financials.get("fs_div")
         out["fs_nm"] = financials.get("fs_nm")
+    if basis:
+        out.update({"eps_basis": "ttm", "eps_label": f"EPS(TTM·{basis})",
+                    "earnings_basis": f"TTM ({basis} 누적 반영)"})
+    else:
+        fy = out.get("fiscal_year")
+        out.update({"eps_basis": "annual", "eps_label": f"EPS(연간 FY{fy})" if fy else "EPS(연간)",
+                    "earnings_basis": f"FY{fy} 사업보고서" if fy else "사업보고서"})
 
+    live = None
     if marcap_row is None:
-        mkt = "KOSDAQ" if str(ticker).upper().endswith(".KQ") else ""
-        marcap_row = _latest_marcap_row(code, asof=asof, market=mkt)
+        marcap_row = _snapshot_row(ticker, code, asof)
+        live = _live_price(ticker, code) if asof is None else None   # 과거 기준일 조회엔 현재가를 섞지 않는다
     mv = _marcap_values(marcap_row)
+    mv["price_source"] = "marcap" if mv.get("close") else None
+    if live and mv.get("shares"):
+        mv.update({"snapshot_close": mv.get("close"), "close": live[0],
+                   "market_cap": live[0] * mv["shares"], "price_source": live[1]})
     out.update(mv)
 
     market_cap = mv.get("market_cap")
@@ -144,7 +237,8 @@ def valuation_metrics(
     revenue = financials.get("revenue")
     net_income = financials.get("net_income")
     equity = financials.get("equity")
-    eps = financials.get("eps")
+    # TTM 은 분기 순이익 합이라 보고서 EPS 가 없다 — 순이익 ÷ 주식수.
+    eps = financials.get("eps") if not basis else None
 
     if eps is None and net_income is not None and shares:
         eps = _safe_div(net_income, shares)

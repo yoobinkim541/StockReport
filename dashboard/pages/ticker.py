@@ -572,7 +572,8 @@ def _llm_analysis_facts(ticker, hist, price) -> dict:
         if val:
             f["밸류에이션"] = val
         c = v.get("consensus") or {}
-        cons = {k: _r(c.get(k)) for k in ("n_analysts", "target_mean", "revision_momentum")
+        cons = {k: _r(c.get(k)) for k in ("n_analysts", "target_mean", "revision_momentum", "recomm_mean",
+                                          "rec_strong_buy", "rec_buy", "rec_hold", "rec_sell", "rec_strong_sell")
                 if c.get(k) is not None}
         if cons:
             f["컨센서스"] = cons
@@ -623,6 +624,8 @@ def _llm_analysis_facts(ticker, hist, price) -> dict:
             kr_base = {k: v for k, v in (
                 ("source", m.get("source")),
                 ("fiscal_year", m.get("fiscal_year")),
+                ("earnings_basis", m.get("earnings_basis")),
+                ("price_source", m.get("price_source")),
                 ("confidence", m.get("confidence")),
                 ("kr_consensus_source", m.get("kr_consensus_source")),
                 ("kr_consensus_year", m.get("kr_consensus_year")),
@@ -1841,13 +1844,15 @@ def _analysis_context(ticker, hist=None, price=None) -> dict:
     acc = i.get("accum") or {}
     flow = i.get("kr_flow") or {}
     history = v.get("history") or []
-    summary = data.company_analysis_summary(m, tr, iv)
     is_kr = m.get("market_type") == "kr"
+    kr_positives, kr_risks = data.kr_signal_items(c, acc) if is_kr else ([], [])
+    summary = data.company_analysis_summary(m, tr, iv, financial=data.is_financial_sector(ticker),
+                                            extra_positives=kr_positives, extra_risks=kr_risks)
 
     if is_kr:
         checks = list(summary.get("checks") or [])
-        if m.get("fiscal_year"):
-            checks.insert(0, f"전자공시 {m.get('fiscal_year')}년")
+        if m.get("earnings_basis"):
+            checks.insert(0, f"전자공시 {m['earnings_basis']}")
         if m.get("kr_consensus_source") == "naver":
             checks.insert(1, f"네이버 {m.get('kr_consensus_year') or '차기'}E 컨센서스")
         if flow.get("n"):
@@ -1858,33 +1863,6 @@ def _analysis_context(ticker, hist=None, price=None) -> dict:
         if latest_surprise and latest_surprise.get("surprise_pct") is not None:
             checks.append(f"최근 실적 {latest_surprise['surprise_pct']:+.1f}%")
         summary["checks"] = list(dict.fromkeys(checks))[:5]
-
-        positives = list(summary.get("positives") or [])
-        risks = list(summary.get("risks") or [])
-        kr_positives: list[str] = []
-        kr_risks: list[str] = []
-        upside = c.get("target_upside_pct")
-        if upside is not None:
-            up = float(upside)
-            if up >= 10:
-                kr_positives.append(f"목표가 여력 {up:+.0f}%")
-            elif up <= -10:
-                kr_risks.append(f"목표가 괴리 {up:+.0f}%")
-        rev = c.get("revision_momentum")
-        if rev is not None:
-            rv = float(rev)
-            if rv >= 0.05:
-                kr_positives.append(f"리비전 {rv:+.2f}")
-            elif rv <= -0.05:
-                kr_risks.append(f"리비전 {rv:+.2f}")
-        if acc.get("accum_score") is not None:
-            sc = float(acc["accum_score"])
-            if sc >= 60:
-                kr_positives.append(f"매집 {sc:.1f}")
-            elif sc <= 45:
-                kr_risks.append(f"매집 {sc:.1f}")
-        summary["positives"] = (kr_positives + positives)[:4] or summary.get("positives", [])
-        summary["risks"] = (kr_risks + risks)[:4] or summary.get("risks", [])
 
     band = None
     if is_kr:
@@ -1947,19 +1925,8 @@ def _analysis_snapshot(ticker, hist=None, price=None):
         total_rec = sum(rec_counts.values())
         buyers = rec_counts.get("buy", 0) + rec_counts.get("strong_buy", 0)
         sellers = rec_counts.get("sell", 0) + rec_counts.get("strong_sell", 0)
-        if total_rec > 0:
-            if buyers > sellers + rec_counts.get("hold", 0):
-                stance = "매수 우세"
-                stance_col = theme.UP
-            elif sellers > buyers:
-                stance = "보수적"
-                stance_col = theme.DOWN
-            else:
-                stance = "중립"
-                stance_col = None
-        else:
-            stance = "—"
-            stance_col = None
+        stance, tone = data.analyst_stance(c)
+        stance_col = {"up": theme.UP, "down": theme.DOWN}.get(tone)
         upside = c.get("target_upside_pct")
         rev = c.get("revision_momentum")
         theme.render(theme.position_band_html([
@@ -1969,11 +1936,11 @@ def _analysis_snapshot(ticker, hist=None, price=None):
              theme.GREEN if isinstance(upside, (int, float)) and upside >= 0 else theme.RED if isinstance(upside, (int, float)) else None),
             ("리비전 모멘텀", data.f_ratio(rev, 2),
              theme.GREEN if isinstance(rev, (int, float)) and rev >= 0 else theme.RED if isinstance(rev, (int, float)) else None),
-            ("애널리스트", f"{int(c.get('n_analysts') or 0)}명", None),
+            ("애널리스트", f"{int(c['n_analysts'])}명" if c.get("n_analysts") else "인원 데이터 없음", None),
         ]))
         theme.render(theme.position_band_html([
             ("밸류 출처", _source_label(m.get("source")), None),
-            ("기준연도", f"{m.get('fiscal_year') or '—'}", None),
+            ("기준 실적", m.get("earnings_basis") or f"{m.get('fiscal_year') or '—'}", None),
             ("신뢰도", _confidence_label(m.get("confidence")), None),
             ("최근 실적", f"{latest.get('surprise_pct'):+.1f}%"
              if latest and latest.get("surprise_pct") is not None else "—", None),
@@ -1984,7 +1951,7 @@ def _analysis_snapshot(ticker, hist=None, price=None):
             ("Forward PE", data.f_ratio(m.get("forward_pe")), None),
             ("PBR", data.f_ratio(m.get("pbr")), None),
             ("ROE", data.f_frac_pct(m.get("roe")), None),
-            ("EPS(TTM)", _f_krw(m.get("eps_ttm")), None),
+            (m.get("eps_label") or "EPS(TTM)", _f_krw(m.get("eps_ttm")), None),
         ]))
         theme.render(theme.position_band_html([
             ("외인 5일", f"{flow['foreign_net_5d']:+,.0f}주"
@@ -2053,7 +2020,8 @@ def _valuation(ticker, price=None):
                     help="자기자본이익률. 주주자본 대비 이익 창출력이며, PBR 해석과 함께 보는 품질 지표.")
         b[1].metric("배당수익률", data.f_pct(m.get("div_yield"), 2))
         b[2].metric("배당성장 3년", data.f_frac_pct_s(m.get("div_growth_3y")))
-        b[3].metric("EPS(12개월)", _f_krw(m.get("eps_ttm")) if is_kr else data.f_usd(m.get("eps_ttm")))
+        b[3].metric(m.get("eps_label") or "EPS(12개월)",
+                    _f_krw(m.get("eps_ttm")) if is_kr else data.f_usd(m.get("eps_ttm")))
         if is_kr and not m.get("kr_yf_fallback"):
             c = st.columns(4)
             c[0].metric("시가총액", _f_krw_large(m.get("market_cap")))
@@ -2252,16 +2220,22 @@ def _f_krw_large(v):
     return f"₩{f:,.0f}"
 
 
+_PRICE_SOURCE_LABELS = {"realtime": "실시간 시세", "kis": "한국투자 시세", "yfinance": "야후 시세"}
+
+
 def _kr_valuation_caption(m):
     bits = [_source_label(m.get("source"), "전자공시 · 시가총액")]
-    if m.get("fiscal_year"):
-        bits.append(f"{m['fiscal_year']} 사업보고서")
+    if m.get("earnings_basis"):
+        bits.append(str(m["earnings_basis"]))
     if m.get("fs_nm"):
         bits.append(str(m["fs_nm"]))
     elif m.get("fs_div"):
         bits.append("연결 기준" if m.get("fs_div") == "CFS" else "별도 기준")
+    live = m.get("price_source") not in (None, "marcap")
     if m.get("asof"):
-        bits.append(f"시가총액 {m['asof']}")
+        bits.append(f"{'주식수' if live else '시가총액'} {m['asof']}")
+    if live:
+        bits.append(f"주가 {_PRICE_SOURCE_LABELS.get(m['price_source'], m['price_source'])}")
     if m.get("confidence"):
         bits.append(f"신뢰도 {_confidence_label(m.get('confidence'))}")
     if m.get("per_status") == "loss":
