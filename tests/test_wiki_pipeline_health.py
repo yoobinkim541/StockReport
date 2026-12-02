@@ -463,10 +463,10 @@ def test_failed_automatic_run_without_source_digest_is_attention(monkeypatch, tm
     latest = section["journals"]["public"]["automatic_latest"]
     assert latest["state"] == "ok" and latest["compile_failed"] == 5 and latest["effects_pending"] == 5
     assert report["overall"]["status"] == "attention"
-    assert any("compile_failed 5" in reason and "effects_pending 5" in reason and "anchor_missing 5" in reason
+    assert any("effects_pending 5" in reason and "all_refused 5" in reason and "anchor_missing 5" in reason
                for reason in section["reasons"])
     rec = next(rec for rec in report["recommendations"] if rec["category"] == "source_pipeline")
-    assert rec["priority"] == 1 and "compile_failed 5" in rec["detail"]
+    assert rec["priority"] == 1 and "effects_pending 5" in rec["detail"]
     assert "healthy" not in {rec["category"] for rec in report["recommendations"]}
     assert "원문 파이프라인: attention" in format_pipeline_health_report(report)
 
@@ -521,6 +521,17 @@ def test_high_recent_compile_failure_rate_is_attention(monkeypatch, tmp_path):
 
     assert section["status"] == "attention"
     assert section["reasons"] == ["public: compile 실패 2건 (compilation_response_invalid 2) — 최근 24h 2/5건 실패"]
+
+
+def test_a_refused_source_in_a_productive_automatic_run_is_not_attention(monkeypatch, tmp_path):
+    _write_json(_public(tmp_path) / "automatic-latest.json", {"attempted": 3, "results": [
+        _attempt(compile_failed=1, reason_counts={"body_sentence_unrelated": 1}),
+        _attempt(data_committed=2), _attempt(data_committed=1, routing_pending=1)]})
+    section = _health_with_reports_root(monkeypatch, tmp_path)["source_pipeline_health"]
+
+    latest = section["journals"]["public"]["automatic_latest"]
+    assert latest["compile_failed"] == 1 and latest["failures"] == {}
+    assert section["status"] == "ok" and section["reasons"] == []
 
 
 def test_missing_and_corrupt_automatic_summary_are_distinguished(monkeypatch, tmp_path):

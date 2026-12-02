@@ -27,8 +27,13 @@ AUTOMATIC_LATEST_NAME = "automatic-latest.json"
 # The systemd timer reruns 30 minutes after each run (<=90 minutes each).
 AUTOMATIC_RUN_STALE_HOURS = 6
 _AUTOMATIC_COUNT_FIELDS = ("compile_failed", "routing_pending", "effects_pending", "stale_base", "topic_failed")
-# routing_pending 은 다음 실행이 이어받는 정상 재시도라 실패가 아니다(scripts/run_public_wiki_rollout.py FAILURE_FIELDS).
-_AUTOMATIC_FAILURE_FIELDS = ("compile_failed", "effects_pending", "stale_base", "topic_failed")
+# 원문 하나에 대한 모델 응답이 검증에서 거절되면(compile_failed, topic 의 *_invalid 사유) 그 원문만 재시도
+# 대기열로 미뤄진다. 라이브 72회 실행 중 25회가 이런 거절 1~2건만으로 systemd Failed 가 됐다(같은 회차의
+# 나머지 6~7건은 편입). 그 72회 동안 운영 장애는 0건이었다. 거절 비율은 아래 24시간 compile 실패율 경보가
+# 본다. 자동 실행 실패로 치는 것은 다음 다섯 가지뿐이다: 쓰기·효과가 반쯤 끝난 상태, 오래된 기준 문서,
+# 공급자 무응답, 예기치 못한 토픽 예외, 시도한 원문 전부 거절. routing_pending 은 다음 실행이 이어받는 정상 재시도다.
+_RUN_FAILURE_FIELDS = ("effects_pending", "stale_base", "compile_unanswered")
+_TOPIC_INCOMPLETE_STAGES = {"stale-base", "effects-pending"}
 # 실패 영수증은 재시도 대기열(_resume_compilations)에 남지만, 라이브에서는 같은 사유(대부분
 # compilation_response_invalid)로 반복 실패해 사실상 종결 상태로 쌓인다. 누적치는 정보로만 보여 주고,
 # 최근 24시간에 시도된 원문 중 실패 비율이 20%를 넘을 때만(표본 5건 이상) 주의로 올린다 — 평소 실패율은
@@ -37,6 +42,29 @@ COMPILE_FAILURE_ALERT_RATIO = 0.2
 COMPILE_FAILURE_MIN_ATTEMPTS = 5
 _COMPILE_STATES = {"pending", "compiled", "skipped", "failed"}
 _EFFECT_KEYS = ("artifacts", "search", "log")
+
+
+def automatic_run_failures(results: list[dict[str, Any]],
+                           recovery_items: list[dict[str, Any]] = ()) -> dict[str, int]:
+    """공개 위키 자동 실행이 운영상 실패했는지 — scripts/run_public_wiki_rollout.py 의 종료 코드도 이것을 쓴다."""
+    failures: Counter = Counter()
+    failures["recovery_pending"] = sum(
+        1 for item in recovery_items
+        if item.get("stage") != "committed"
+        or any(value != "done" for value in (item.get("effects") or {}).values()))
+    refused = 0
+    for item in results:
+        outcome = item["result"]
+        for field in _RUN_FAILURE_FIELDS:
+            failures[field] += int(outcome.get(field) or 0)
+        topic = outcome.get("topic") or {}
+        if (topic.get("stage") in _TOPIC_INCOMPLETE_STAGES or topic.get("reason") == "topic_failed"
+                or any(value != "done" for value in (topic.get("effects") or {}).values())):
+            failures["topic_incomplete"] += 1
+        refused += bool(outcome.get("compile_failed") or outcome.get("topic_failed"))
+    if results and refused == len(results):
+        failures["all_refused"] = refused
+    return {field: count for field, count in failures.items() if count}
 
 
 def _now_iso() -> str:
@@ -133,6 +161,7 @@ def _summarize_automatic_latest(path: Path, now: datetime) -> dict[str, Any]:
         if not isinstance(results, list) or not isinstance(recovery, list):
             raise TypeError("automatic summary lists invalid")
         counts = {field: 0 for field in _AUTOMATIC_COUNT_FIELDS}
+        failures = automatic_run_failures(results)
         reasons: Counter = Counter()
         for item in results:
             outcome = item["result"]
@@ -155,7 +184,7 @@ def _summarize_automatic_latest(path: Path, now: datetime) -> dict[str, Any]:
     result.update(
         last_run_at=modified.isoformat(timespec="seconds"), age_hours=age_hours,
         stale=age_hours > AUTOMATIC_RUN_STALE_HOURS, attempted=attempted,
-        recovery_pending=recovery_pending, reason_counts=dict(reasons.most_common()), **counts)
+        recovery_pending=recovery_pending, reason_counts=dict(reasons.most_common()), failures=failures, **counts)
     return result
 
 
@@ -202,7 +231,7 @@ def _summarize_source_pipeline_health(now: datetime | None = None) -> dict[str, 
             continue
         if latest["stale"]:
             reasons.append(f"{name}: 자동 실행 정체 — 마지막 {latest['last_run_at']} ({latest['age_hours']}h 전)")
-        failures = [f"{field} {latest[field]}" for field in _AUTOMATIC_FAILURE_FIELDS if latest[field]]
+        failures = [f"{field} {count}" for field, count in latest["failures"].items()]
         if failures:
             detail = _top_codes(Counter(latest["reason_counts"]))
             reasons.append(f"{name}: 마지막 자동 실행 {' · '.join(failures)}" + (f" ({detail})" if detail else ""))

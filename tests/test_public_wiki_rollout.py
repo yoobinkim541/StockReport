@@ -571,21 +571,53 @@ def test_failed_source_batch_reports_nonzero_service_exit(tmp_path, monkeypatch)
     assert runner.main() == 2
 
 
-@pytest.mark.parametrize(('result', 'expected'), [
-    ({'routing_pending': 1}, 0),
-    ({'routing_pending': 1, 'data_committed': 1}, 0),
-    ({'stale_base': 1}, 2),
-    ({'effects_pending': 1}, 2),
-    ({'topic_failed': 1}, 2),
+def _run(*outcomes):
+    return [{'revision_id': format(index, '064x'), 'result': outcome} for index, outcome in enumerate(outcomes)]
+
+
+@pytest.mark.parametrize(('outcomes', 'expected'), [
+    ([{'routing_pending': 1}], {}),
+    ([{'routing_pending': 1, 'data_committed': 1}], {}),
+    # 원문 하나의 모델 응답 거절은 그 원문만 재시도로 미룬다 — 같은 회차 다른 원문이 편입됐으면 운영 실패가 아니다.
+    ([{'compile_failed': 1, 'reason_counts': {'body_sentence_unrelated': 1}}, {'data_committed': 2}], {}),
+    ([{'data_committed': 1, 'topic_failed': 1, 'topic': {'stage': 'failed', 'reason': 'topic_fields_invalid'}},
+      {'data_committed': 1}], {}),
+    ([{'compile_failed': 1}, {'topic_failed': 1}], {'all_refused': 2}),
+    ([{'stale_base': 1}, {'data_committed': 1}], {'stale_base': 1}),
+    ([{'effects_pending': 1}, {'data_committed': 1}], {'effects_pending': 1}),
+    ([{'compile_failed': 1, 'compile_unanswered': 1}, {'data_committed': 1}], {'compile_unanswered': 1}),
+    ([{'topic_failed': 1, 'topic': {'stage': 'failed', 'reason': 'topic_failed'}}, {'data_committed': 1}],
+     {'topic_incomplete': 1}),
+    ([{'topic_failed': 1, 'topic': {'stage': 'committed', 'effects': {'search': 'failed'}}}, {'data_committed': 1}],
+     {'topic_incomplete': 1}),
 ])
-def test_only_genuine_failures_fail_the_service(result, expected):
-    # 라우팅 대기는 다음 실행이 이어받는 정상 재시도라 유닛을 Failed 로 만들지 않는다.
-    assert module()._exit_code([{'revision_id': 'a' * 64, 'result': result}], []) == expected
+def test_only_operational_failures_fail_the_service(outcomes, expected):
+    from reports.wiki_pipeline_health import automatic_run_failures
+    assert automatic_run_failures(_run(*outcomes)) == expected
 
 
 def test_unfinished_recovery_still_fails_the_service():
+    from reports.wiki_pipeline_health import automatic_run_failures
     pending = {'stage': 'committed', 'effects': {'artifacts': 'failed'}}
-    assert module()._exit_code([{'revision_id': 'a' * 64, 'result': {'routing_pending': 1}}], [pending]) == 2
+    assert automatic_run_failures(_run({'routing_pending': 1}), [pending]) == {'recovery_pending': 1}
+
+
+def test_one_refused_source_in_a_productive_batch_keeps_the_service_green(tmp_path, monkeypatch, capsys):
+    runner = module()
+    _apply_setup(runner, tmp_path, monkeypatch)
+    monkeypatch.setattr(runner, 'load_source_events', lambda **kw: iter([{'n': 1}, {'n': 2}]))
+    monkeypatch.setattr(runner.wiki_source_revision, 'discover_revisions', lambda events, **kw: {
+        'eligible': [{'revision_id': format(events[0]['n'], '064x'), 'role': 'evidence',
+                      'provider': 'telegram:public_channel', 'scope': 'public_message',
+                      'canonical_url': f"https://t.me/public_channel/{events[0]['n']}",
+                      'published_at': f"2026-10-0{events[0]['n']}"}], 'unavailable': []})
+    monkeypatch.setattr(runner.pipeline, '_pending_source', lambda *args: True)
+    outcomes = iter([{'data_committed': 1}, {'compile_failed': 1, 'reason_counts': {'body_sentence_unrelated': 1}}])
+    monkeypatch.setattr(runner, 'process', lambda *args, **kw: next(outcomes))
+
+    assert runner.main() == 0
+    summary = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert summary['attempted'] == 2 and 'service_failures' not in summary
 
 
 def test_unanswered_compile_gives_the_reservation_back_and_ends_the_batch(tmp_path, monkeypatch, capsys):
