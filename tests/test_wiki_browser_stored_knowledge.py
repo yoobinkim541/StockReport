@@ -49,7 +49,10 @@ wiki_browser.render_wiki_tab("market", {"chat_rows": []})
         rendered = " ".join(str(item.value) for item in app.markdown)
         assert "Capacity is not orders." in rendered
         assert "Demand remains unverified." in rendered
-        app.button(key="wiki_body_ref_synthetic-child_0").click().run()
+        # 본문 링크는 ?wiki=<id> 브라우저 이동이다 — 같은 쿼리로 다시 실행해 클릭을 재현한다.
+        assert any('href="?wiki=synthetic-child"' in str(item.value) for item in app.markdown)
+        app.query_params["wiki"] = "synthetic-child"
+        app.run()
         assert not app.exception, str(app.exception)
         assert app.session_state["agent_wiki_selected_page_id"] == "synthetic-child"
         assert any("CHILD_BODY_SENTINEL" in str(item.value) for item in app.markdown)

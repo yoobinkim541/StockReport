@@ -46,8 +46,9 @@ wiki_browser.render_wiki_tab("market", {{"chat_rows": []}})
 ''', default_timeout=30).run()
         assert not app.exception, str(app.exception)
         assert any('Uncertainty' in str(m.value) for m in app.markdown)
-        button = next(b for b in app.button if str(b.key).startswith(f"wiki_body_ref_{child['id']}_"))
-        button.click().run()
+        assert any(f'href="?wiki={child["id"]}"' in str(m.value) for m in app.markdown)
+        app.query_params["wiki"] = child["id"]
+        app.run()
         assert not app.exception, str(app.exception)
         assert app.session_state['agent_wiki_selected_page_id'] == child['id']
         assert any('TAIL_UNCERTAINTY' in str(m.value) for m in app.markdown)

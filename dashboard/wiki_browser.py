@@ -13,7 +13,7 @@ import streamlit as st
 
 from agent_console import wiki as core_wiki
 from agent_console.shared_memory import normalize_artifact_refs
-from dashboard import ui_actions
+from dashboard import ui_actions, wiki_article
 
 WIKI_SURFACE = "wiki"
 VALID_STATUSES = ("draft", "reviewed", "stable", "archived")
@@ -36,6 +36,7 @@ KIND_LABELS = {
     "concept": "개념",
     "source_digest": "출처 요약",
     "insight": "인사이트",
+    "overview": "분류",
 }
 STATUS_LABELS = {
     "all": "전체",
@@ -353,66 +354,6 @@ def _render_tree_item(page: dict[str, Any], *, selected_page_id: str = "") -> st
     return ""
 
 
-_WIKI_BODY_REFERENCE_RE = re.compile(r"\[\[([^\]\n]+)\]\]")
-_MARKDOWN_CODE_RE = re.compile(r"(`{3,}.*?`{3,}|~{3,}.*?~{3,}|(?<!`)`+[^`\n]*`+(?!`))", re.DOTALL)
-
-
-def transform_wiki_body(body: str, pages: Iterable[dict[str, Any]]) -> tuple[str, list[tuple[dict[str, Any], str]]]:
-    """Render known wiki references as labels without changing the stored body."""
-    by_id = {str(page.get("id") or ""): page for page in pages if page.get("id")}
-    by_title: dict[str, list[dict[str, Any]]] = {}
-    for page in by_id.values():
-        title = str(page.get("title") or "").strip()
-        if title:
-            by_title.setdefault(title, []).append(page)
-
-    references: list[tuple[dict[str, Any], str]] = []
-    referenced_ids: set[str] = set()
-    rendered_parts: list[str] = []
-    chunks = _MARKDOWN_CODE_RE.split(str(body or ""))
-    for index, chunk in enumerate(chunks):
-        if index % 2:
-            rendered_parts.append(chunk)
-            continue
-
-        def replace(match: re.Match[str]) -> str:
-            token = match.group(1).strip()
-            if "|" in token:
-                page_id, label = (part.strip() for part in token.split("|", 1))
-                page = by_id.get(page_id)
-            else:
-                page = by_id.get(token)
-                if page is not None:
-                    label = str(page.get("title") or token)
-                else:
-                    label = token
-                    matches = by_title.get(token, [])
-                    page = matches[0] if len(matches) == 1 else None
-            escaped_label = re.sub(r"([\\`*_{}\[\]()#+.!|>~-])", r"\\\1", label)
-            if page is None:
-                # 병합·삭제돼 목록에 없는 문서도 해시 대신 제목만 보인다.
-                return escaped_label if "|" in token else match.group(0)
-            page_id = str(page.get("id") or "")
-            if page_id not in referenced_ids:
-                references.append((page, label))
-                referenced_ids.add(page_id)
-            return f"**{escaped_label}**"
-
-        rendered_parts.append(_WIKI_BODY_REFERENCE_RE.sub(replace, chunk))
-    return "".join(rendered_parts), references
-
-
-def render_wiki_body(body: str, pages: Iterable[dict[str, Any]], *, st_module: Any = st) -> None:
-    markdown, references = transform_wiki_body(body, pages)
-    st_module.markdown(markdown)
-    for index, (page, label) in enumerate(references):
-        page_id = str(page.get("id") or "")
-        if st_module.button(label, key=f"wiki_body_ref_{page_id}_{index}"):
-            st_module.session_state["agent_wiki_selected_page_id"] = page_id
-            st_module.session_state["wiki_editor_mode"] = "read"
-            st_module.rerun()
-
-
 def _verification_status(page: dict[str, Any]) -> str:
     return "source-backed" if _has_non_conversation_source_refs(page.get("source_refs") or []) else "unverified"
 
@@ -513,7 +454,10 @@ def build_wiki_health_model(pages: Iterable[dict[str, Any] | WikiPage], *, searc
         "source_backed_count": source_backed,
         "unverified_count": unverified,
         "open_question_count": open_questions,
-        "lint_issue_count": int(lint.get("issue_count") or len(lint.get("issues") or [])),
+        # 점검 수치는 손볼 것만 센다 — info(열린 질문·고립 문서 등)는 상태 표시일 뿐이다.
+        "lint_issue_count": sum(1 for issue in lint_issues
+                                if isinstance(issue, dict) and issue.get("severity") != "info")
+        if lint_issues else int(lint.get("issue_count") or 0),
         "surface_counts": dict(surface_counts),
         "kind_counts": dict(kind_counts),
         "recommendations": recommendations,
@@ -548,56 +492,74 @@ def build_selected_evidence_model(page: dict[str, Any] | WikiPage | None, *, con
     }
 
 
-def _render_selected_evidence(evidence: dict[str, Any], pages: Iterable[dict[str, Any]], *, st_module: Any = st) -> None:
+_CLAIM_STATE_LABELS = {"draft": "초안", "reviewed": "검토됨", "stable": "확정", "contested": "이견", "superseded": "대체됨"}
+_CLAIM_RELATION_LABELS = {"support": "뒷받침", "qualify": "단서", "supersede": "대체", "compete": "상충"}
+_INTEGRATION_ROLE_LABELS = {"support": "뒷받침", "conflict": "상충", "qualify": "단서"}
+_RELATION_STATE_LABELS = {"unresolved": "미해결", "resolved": "해결됨"}
+
+
+def render_verification_details(evidence: dict[str, Any], *, st_module: Any = st) -> None:
+    """문서 아래 접힌 '검증 정보' — 출처별 기록(claim)·한계·기록 간 관계·편입 이력·원문 경로.
+
+    본문은 wiki_article 이 위키백과식으로 그린다. 여기는 기록 단위로 대조하려는 사람을 위한 감사 자료다."""
     knowledge = evidence.get("source_knowledge") or {}
-    claims = knowledge.get("claims") or []
+    claims = [claim for claim in knowledge.get("claims") or [] if isinstance(claim, dict)]
     limitations = knowledge.get("limitations") or []
     relations = knowledge.get("relations") or []
     integrations = knowledge.get("integrations") or []
-    has_structured_evidence = any((claims, limitations, relations, integrations))
+    refs = [ref for ref in evidence.get("evidence") or [] if ref]
     render_source_note_links(evidence, st_module=st_module)
-
-    if has_structured_evidence:
-        with st_module.expander("구조화된 출처 지식", expanded=True):
-            for claim in claims:
-                if not isinstance(claim, dict):
-                    continue
-                st_module.markdown(str(claim.get("text") or ""))
-                metadata = [
-                    f"as of: {claim.get('as_of') or 'unknown'}",
-                    f"scope: {claim.get('scope') or 'unknown'}",
-                    f"knowledge state: {claim.get('knowledge_state') or 'unknown'}",
-                    f"source revision: {claim.get('source_revision_id') or 'unknown'}",
-                ]
-                st_module.caption(" · ".join(metadata))
+    if not any((claims, limitations, relations, integrations, refs)):
+        return
+    with st_module.expander(f"검증 정보 · 기록 {len(claims)}건 · 원문 {len(refs)}건", expanded=False):
+        if claims:
+            st_module.markdown("**출처별 기록**")
+        for claim in claims:
+            st_module.markdown(f"- {wiki_article.escape_text(claim.get('text') or '')}")
+            state = str(claim.get("knowledge_state") or "")
+            revision = str(claim.get("source_revision_id") or "")
+            st_module.caption(" · ".join(part for part in (
+                f"기준일 {claim['as_of']}" if claim.get("as_of") else "",
+                f"범위 {claim['scope']}" if claim.get("scope") else "",
+                f"상태 {_CLAIM_STATE_LABELS.get(state, state)}" if state else "",
+                f"원문 리비전 {revision[:12]}" if revision else "",
+            ) if part))
+        if limitations:
+            st_module.markdown("**출처별 한계**")
             for limitation in limitations:
-                st_module.markdown(f"- {limitation}")
-            for relation in relations:
-                if not isinstance(relation, dict):
-                    st_module.markdown(f"- {relation}")
-                    continue
-                dates = " → ".join(str(relation.get(key) or "unknown") for key in ("from_as_of", "to_as_of"))
-                st_module.markdown(
-                    f"- {relation.get('type') or 'unknown'} · {dates} · "
-                    f"{relation.get('scope_explanation') or 'unknown'}"
-                )
-            for integration in integrations:
-                if not isinstance(integration, dict):
-                    st_module.markdown(f"- {integration}")
-                    continue
-                role = str(integration.get("role") or "unknown")
-                revision = str(integration.get("revision_id") or "unknown")
-                detail = str(integration.get("text") or integration.get("description") or "")
-                st_module.markdown(f"- {role} · source revision: {revision}" + (f" · {detail}" if detail else ""))
-                if integration.get("relation_state"):
-                    st_module.caption(f"relation state: {integration['relation_state']}")
-                if integration.get("relation_note"):
-                    st_module.caption(str(integration["relation_note"]))
-
-    if evidence.get("body"):
-        render_wiki_body(evidence["body"], pages, st_module=st_module)
-    elif not has_structured_evidence:
-        st_module.info("본문이 아직 없습니다.")
+                st_module.markdown(f"- {wiki_article.escape_text(limitation)}")
+        if relations:
+            st_module.markdown("**기록 간 관계**")
+        for relation in relations:
+            if not isinstance(relation, dict):
+                st_module.markdown(f"- {wiki_article.escape_text(relation)}")
+                continue
+            kind = str(relation.get("type") or "")
+            dates = " → ".join(str(relation.get(key) or "?") for key in ("from_as_of", "to_as_of"))
+            detail = str(relation.get("scope_explanation") or "")
+            st_module.markdown(f"- {_CLAIM_RELATION_LABELS.get(kind, kind or '관계')} · {dates}"
+                               + (f" · {wiki_article.escape_text(detail)}" if detail else ""))
+        if integrations:
+            st_module.markdown("**편입 이력**")
+        for integration in integrations:
+            if not isinstance(integration, dict):
+                st_module.markdown(f"- {wiki_article.escape_text(integration)}")
+                continue
+            role = str(integration.get("role") or "")
+            revision = str(integration.get("revision_id") or "")
+            detail = str(integration.get("text") or integration.get("description") or "")
+            st_module.markdown(f"- {_INTEGRATION_ROLE_LABELS.get(role, role or '편입')}"
+                               + (f" · 원문 리비전 {revision[:12]}" if revision else "")
+                               + (f" · {wiki_article.escape_text(detail)}" if detail else ""))
+            state = str(integration.get("relation_state") or "")
+            if state:
+                st_module.caption(f"관계 상태: {_RELATION_STATE_LABELS.get(state, state)}")
+            if integration.get("relation_note"):
+                st_module.caption(str(integration["relation_note"]))
+        if refs:
+            st_module.markdown("**원문 경로**")
+            for ref in refs[:12]:
+                st_module.caption(display_source_ref(ref))
 
 
 def _source_note_reader(generation_id: str | None = None):
@@ -1129,11 +1091,18 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
     import pandas as pd
     import streamlit as st
 
-    from agent_console import wiki
+    from agent_console import wiki, wiki_ontology
     from dashboard import wiki_mesh
 
     if render_source_note_query(st.query_params):
         return
+    # 문서 본문의 내부 링크(<a href="?wiki=<id>">) — app.py 의 ?tk= 처럼 소비하고 바로 지운다.
+    # 링크 클릭은 브라우저 이동(세션 재생성)이라 선택 상태를 여기서 다시 세운다.
+    wiki_target = st.query_params.get("wiki")
+    if wiki_target:
+        del st.query_params["wiki"]
+        st.session_state["agent_wiki_selected_page_id"] = str(wiki_target)[:200]
+        st.session_state["wiki_editor_mode"] = "read"
 
     stats = _wiki_stats()
     render_wiki_status_metrics(stats)
@@ -1231,7 +1200,7 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
 
     # Obsidian 식 3단 레이아웃 — 좌측 탐색기(파일 트리) · 가운데 문서(읽기/편집
     # 토글, 한 페이지에서 전환) · 우측 백링크·태그·병합 이력 사이드바.
-    left, center, right = st.columns([0.8, 1.5, 0.85], gap="large")
+    left, center, right = st.columns([0.75, 1.9, 0.75], gap="large")
     load_selected_id = ""
     with left:
         header_col, new_col = st.columns([2, 1])
@@ -1333,30 +1302,30 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
             if not preview_page:
                 st.info("왼쪽 탐색기에서 페이지를 선택해 보세요.")
             else:
+                page_id = str(preview_page.get("id") or "")
+                listed = next((page for page in pages_all if str(page.get("id") or "") == page_id), None)
+                # 목록 항목(링크·태그 원본)을 쓰되, 본문 없는 목록 스텁이면 get_page 로 읽은 전체 문서를 쓴다.
+                source_page = listed if listed and listed.get("body") else preview_page
+                article = wiki_article.build_article(
+                    source_page,
+                    pages=pages_all,
+                    ontology=wiki_ontology.load_ontology(),
+                    related=browser.get("related") or [],
+                    labels={
+                        "surface": option_label(SURFACE_LABELS, str(preview_page.get("surface") or WIKI_SURFACE)),
+                        "kind": option_label(KIND_LABELS, str(preview_page.get("kind") or "note")),
+                        "status": option_label(STATUS_LABELS, str(preview_page.get("status") or "draft")),
+                        "verification": option_label(VERIFY_LABELS, str(evidence.get("verification_status") or "unverified")),
+                    },
+                )
                 with st.container(border=True):
-                    st.markdown(safe_markdown_bold(evidence.get("title", "위키 페이지")))
-                    st.caption(" · ".join([
-                        option_label(SURFACE_LABELS, str(preview_page.get("surface") or "wiki")),
-                        option_label(KIND_LABELS, str(preview_page.get("kind") or "note")),
-                        option_label(STATUS_LABELS, str(preview_page.get("status") or "draft")),
-                        option_label(VERIFY_LABELS, str(evidence.get("verification_status") or "unverified")),
-                    ]))
-                    summary_text = evidence.get("summary") or evidence.get("judgment")
-                    if summary_text:
-                        st.caption(summary_text)
-
-                    _render_selected_evidence(evidence, pages_all)
-
                     for warning in evidence.get("warnings") or []:
                         st.warning(warning)
-
-                    refs = evidence.get("evidence") or []
-                    with st.expander(f"근거 · {len(refs)}", expanded=False):
-                        if refs:
-                            for ref in refs[:8]:
-                                st.caption(f"원문 · {display_source_ref(ref)}")
-                        else:
-                            st.warning("원문 출처가 없어 대화 기반 참고로만 사용됩니다.")
+                    st.markdown(wiki_article.ARTICLE_CSS + "\n" + wiki_article.render_article(article),
+                                unsafe_allow_html=True)
+                    if not evidence.get("evidence"):
+                        st.caption("원문 출처가 없어 대화 기반 참고로만 사용됩니다.")
+                    render_verification_details(evidence)
 
                     if evidence.get("open_questions"):
                         with st.expander(f"열린 질문 · {len(evidence['open_questions'])}", expanded=False):

@@ -91,13 +91,13 @@ def test_read_view_renders_structured_only_evidence_with_provenance_and_state():
     model = wiki_browser.build_selected_evidence_model(page)
     renderer = FakeRenderer()
 
-    wiki_browser._render_selected_evidence(model, [], st_module=renderer)
+    wiki_browser.render_verification_details(model, st_module=renderer)
 
     rendered = "\n".join(value for _kind, value in renderer.calls)
     assert "Capacity increased; realized demand remains unproven." in rendered
     assert "2026-10-09" in rendered
     assert "Capacity, not orders" in rendered
-    assert "draft" in rendered
+    assert "상태 초안" in rendered and "기준일 2026-10-09" in rendered
     assert "revision-7" in rendered
     assert "OCR must be checked" in rendered
     assert "2026-10-08" in rendered and "2026-10-10" in rendered
@@ -112,11 +112,11 @@ def test_read_view_renders_structured_only_evidence_with_provenance_and_state():
 
 def test_read_view_exposes_unresolved_conflict_disposition():
     renderer = FakeRenderer()
-    wiki_browser._render_selected_evidence({'source_knowledge': {'integrations': [{
+    wiki_browser.render_verification_details({'source_knowledge': {'integrations': [{
         'revision_id': 'a' * 64, 'role': 'conflict', 'relation_state': 'unresolved',
-        'relation_note': 'Conflict is not adjudicated.'}]}}, [], st_module=renderer)
+        'relation_note': 'Conflict is not adjudicated.'}]}}, st_module=renderer)
     rendered = '\n'.join(value for _, value in renderer.calls)
-    assert 'unresolved' in rendered
+    assert '미해결' in rendered and '상충' in rendered
     assert 'not adjudicated' in rendered
 
 

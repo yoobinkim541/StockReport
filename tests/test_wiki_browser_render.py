@@ -170,7 +170,7 @@ finally:
     assert "[FULL_BODY_TAIL]" in body
     assert "포트폴리오" in body and "메모" in body and "검토됨" in body and "미확인" in body
     assert "verification:" not in body and "source ref" not in body
-    assert "원문 ·" in body and "conversation:" not in body and "source ref" not in body
+    assert "원문 경로" in body and "conversation:" not in body and "source ref" not in body
 
 
 def test_wiki_browser_shows_recent_merge_log():
