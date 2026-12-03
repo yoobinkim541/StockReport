@@ -26,7 +26,6 @@ sys.path.insert(0, str(ROOT))
 
 MODULES = [
     "reports.institution_watch",     # STOCK_BOT_TOKEN — 신규편입 알림
-    "reports.wiki_distillation",     # STOCK_BOT_TOKEN — 증류 카드 알림
     "reports.source_pipeline",       # 수집기 env 오버라이드
 ]
 
@@ -67,19 +66,3 @@ def test_importing_institution_watch_makes_env_file_values_visible(tmp_path, mon
     assert "probe-token-xyz" in r.stdout, (
         f".env 값이 os.environ 에 안 실림 — load_dotenv 누락. stdout={r.stdout!r}"
     )
-
-
-def test_importing_wiki_distillation_makes_env_file_values_visible(tmp_path):
-    env_file = tmp_path / ".env"
-    env_file.write_text("STOCK_BOT_TOKEN=probe-token-abc\n", encoding="utf-8")
-
-    code = (
-        "import sys, os; sys.path.insert(0, %r); os.chdir(%r);\n"
-        "import reports.wiki_distillation\n"
-        "print(os.getenv('STOCK_BOT_TOKEN'))\n"
-    ) % (str(ROOT), str(tmp_path))
-    child_env = {k: v for k, v in os.environ.items() if k != "STOCK_BOT_TOKEN"}
-    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                       timeout=60, cwd=str(tmp_path), env=child_env)
-    assert r.returncode == 0, f"실행 실패: {r.stderr[-500:]}"
-    assert "probe-token-abc" in r.stdout

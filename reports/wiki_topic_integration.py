@@ -13,8 +13,7 @@ from datetime import datetime
 import json
 import re
 
-from reports import wiki_distillation
-from reports.wiki_source_compiler import addition_grounding_violation, validate_compilation
+from reports.wiki_source_compiler import addition_grounding_violation, resolve_citations, validate_compilation
 from reports.wiki_source_integration import _new_spec
 from reports.wiki_source_journal import Journal
 from reports.wiki_topic_context import (
@@ -172,8 +171,7 @@ def _prior(snap):
 
 def _body(body, revisions, source_map):
     body = _text(body)
-    articles = [{"url": s["canonical_url"]} for s in source_map.values()]
-    resolved = wiki_distillation._resolve_article_citations(body, articles, [])
+    resolved = resolve_citations(body, [s["canonical_url"] for s in source_map.values()])
     expected = {i for i, s in enumerate(source_map.values(), 1) if s["revision_id"] in revisions}
     if resolved is None or resolved[1] != expected:
         raise ValueError("topic_citation_invalid")

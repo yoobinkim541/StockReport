@@ -138,20 +138,3 @@ def test_long_chat_answer_contract_keeps_json_and_trailing_citation(monkeypatch,
 def test_partial_chat_json_is_not_promoted_to_legacy_answer(monkeypatch, provider, response):
     """D-01: 깨진 JSON 은 문자열 답변으로 채택하지 않고 다음 provider/정직한 폴백으로 넘긴다."""
     assert _chat_provider_result(monkeypatch, provider, response) is None
-
-
-def test_structured_validation_does_not_initialize_distillation_runtime(tmp_path):
-    script = '''
-from agent_console import agent
-import dotenv, logging, sys
-sys.modules.pop("reports.wiki_distillation", None)
-calls = []
-dotenv.load_dotenv = lambda *a, **kw: calls.append("dotenv")
-logging.basicConfig = lambda *a, **kw: calls.append("logging")
-assert agent._is_usable_llm_output("한국어 입력", '{"selected":[]}', structured_output=True)
-assert not calls, calls
-'''
-    result = subprocess.run([sys.executable, '-c', script], cwd=tmp_path,
-                            env={**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[1])},
-                            capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stderr

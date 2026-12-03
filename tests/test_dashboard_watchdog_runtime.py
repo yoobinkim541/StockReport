@@ -51,7 +51,7 @@ def _sandbox(tmp_path, worker, dependency_path, entrypoint):
 
 
 @pytest.mark.parametrize(("dependency_path", "entrypoint"), [
-    ("reports/wiki_distillation.py", "app.py"),
+    ("reports/wiki_source_compiler.py", "app.py"),
     ("dashboard/reconnect.js", "server.py"),
 ])
 def test_newer_dependency_restarts_the_exact_worker(tmp_path, dependency_path, entrypoint):

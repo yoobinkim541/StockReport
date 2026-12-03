@@ -214,18 +214,16 @@ Operational logs contain codes and IDs, not article bodies or credentials.
 ## Activation And Recovery
 
 After separate activation and provider-payload approval, enable
-`WIKI_SOURCE_PIPELINE_ENABLED=1` in the worker environment. Use one entrypoint:
+`WIKI_SOURCE_PIPELINE_ENABLED=1` in the worker environment. The scheduled owner
+is the systemd `stock-report-public-wiki` timer (`scripts/run_public_wiki_rollout.py`);
+run the source worker directly only when that timer is not running:
 
 ```bash
-.venv/bin/python -m reports.wiki_distillation --limit 5
-# Or run the source worker directly, not both owners concurrently:
 .venv/bin/python -m reports.wiki_source_pipeline --source-limit 5 --target-limit 20
 .venv/bin/python -m reports.wiki_source_pipeline --recover-only
 ```
 
-The legacy distiller CLI dispatches exclusively to the new worker when enabled.
-Its direct `run()` excludes source digests under that flag; manual/chat APIs
-remain unchanged. No new cron is installed automatically. Source and sorted
+Manual/chat APIs remain unchanged. Source and sorted
 target file locks serialize workers; semantic guards reject unrelated edits.
 Before backfill, preview exact eligible revisions and take existing store
 backups. Never reconstruct missing evidence from URL equality alone.

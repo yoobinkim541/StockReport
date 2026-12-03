@@ -428,17 +428,6 @@ def test_failed_final_routing_pass_is_retried_with_unchanged_evidence(pipeline_e
     assert "Added capacity" in wiki.semantic_snapshot("topic")["body"]
 
 
-def test_enabled_worker_excludes_direct_legacy_source_writes(monkeypatch):
-    from reports import wiki_distillation
-    monkeypatch.setenv("WIKI_SOURCE_PIPELINE_ENABLED", "1")
-    monkeypatch.setattr(wiki, "_all_wiki_pages", lambda: [{"id": "digest", "kind": "source_digest", "status": "draft"}])
-    calls = []
-    result = wiki_distillation.run(dry_run=True, llm_fn=lambda prompt: calls.append(prompt))
-    assert result["candidates_considered"] == 0 and calls == []
-
-
-
-
 def test_public_target_survives_relink_and_small_deletions_only(pipeline_env, monkeypatch):
     """Crosslink maintenance strips the body the receipt froze; a style pass deletes punctuation."""
     from agent_console import agent, shared_memory

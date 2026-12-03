@@ -26,7 +26,8 @@ import unicodedata
 from typing import Callable, TypedDict
 
 from agent_console import wiki
-from reports import wiki_distillation, raw_archive
+from lib.structured_output import parse_object
+from reports import raw_archive
 from reports.source_publishers import publisher
 from reports.wiki_source_revision import SourceRevision
 
@@ -722,6 +723,48 @@ def usable_parts(payload: dict, source: dict) -> tuple[dict, list[str]]:
     return usable, dropped
 
 
+_CITATION = re.compile(r"\[S(\d+)\](?:\(([^)\n]*)\))?")
+
+
+def resolve_citations(body: str, urls: list[str]) -> tuple[str, set[int]] | None:
+    """Pin each ``[S<n>]`` in ``body`` to ``urls[n-1]`` and return the body with the cited numbers.
+
+    ``None`` when a number is out of range, a citation names another URL, or nothing is cited.
+    """
+    cited = set()
+    invalid = False
+
+    def resolve(match):
+        nonlocal invalid
+        index, url = int(match.group(1)), match.group(2)
+        if ((url is None and body[match.end():].startswith("(")) or not 1 <= index <= len(urls)
+                or url is not None and url != urls[index - 1]):
+            invalid = True
+            return match.group(0)
+        cited.add(index)
+        return f"[S{index}]({urls[index - 1]})"
+
+    resolved = _CITATION.sub(resolve, body)
+    return None if invalid or not cited else (resolved, cited)
+
+
+def _parse_plan(text: str) -> dict | None:
+    """The model's ``{"action": "create"|"skip", ...}`` object, or ``None`` when it is malformed."""
+    plan = parse_object(text)
+    if plan is None or not isinstance(plan.get("action"), str):
+        return None
+    action = plan["action"].strip().lower()
+    if action not in {"create", "skip"}:
+        return None
+    if action == "create" and any(
+        not isinstance(plan.get(field), str) or not plan[field].strip()
+        for field in ("kind", "title", "body")
+    ):
+        return None
+    plan["action"] = action
+    return plan
+
+
 def validate_compilation(payload: dict, source: SourceRevision) -> CompiledSource:
     source = dict(source)
     if not source.get("body") and source.get("text_ref"):
@@ -738,8 +781,7 @@ def validate_compilation(payload: dict, source: SourceRevision) -> CompiledSourc
     if action != "create" or payload.get("skip_reason"):
         raise ValueError("compilation_action_invalid")
     body = _text(payload.get("body"))
-    resolved = wiki_distillation._resolve_article_citations(
-        body, [{"url": source["canonical_url"]}], [])
+    resolved = resolve_citations(body, [source["canonical_url"]])
     if resolved is None:
         raise ValueError("citation_invalid")
     body = wiki._clean(resolved[0], max(wiki.WIKI_BODY_LIMIT, len(resolved[0])))
@@ -850,7 +892,7 @@ def compile_source(source: SourceRevision, *, llm_fn: Callable[[str], str | None
     response = llm_fn(prompt)
     if not isinstance(response, str) or len(response) > 100_000:
         raise ValueError("compilation_response_invalid")
-    payload = wiki_distillation._parse_distillation_plan(response)
+    payload = _parse_plan(response)
     if payload is None:
         raise ValueError("compilation_response_invalid")
     payload, _ = usable_parts(payload, source)

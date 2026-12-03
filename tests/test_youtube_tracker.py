@@ -14,7 +14,6 @@ from reports import (
     source_collector as sc,
     source_pipeline,
     source_publishers,
-    wiki_distillation as wd,
     wiki_source_compiler,
     wiki_source_revision,
     youtube_tracker as yt,
@@ -331,7 +330,7 @@ def test_source_pipeline_persists_dynamic_channel_sources_and_tracks_health(tmp_
     assert sc.stale_sources(result["health"], now=NOW + timedelta(days=10)) == []
 
 
-def test_youtube_tracker_passes_wiki_revision_compiler_distillation_and_pilot_gates(tmp_path, monkeypatch):
+def test_youtube_tracker_passes_wiki_revision_compiler_and_pilot_gates(tmp_path, monkeypatch):
     monkeypatch.setenv("STOCK_REPORT_REPORTS_DIR", str(tmp_path / "reports"))
     token_path = _write_token(tmp_path / "google_token.json")
     get, _ = _drive_stub(
@@ -399,28 +398,6 @@ def test_youtube_tracker_passes_wiki_revision_compiler_distillation_and_pilot_ga
     assert any("YouTube creator commentary" in item for item in compiled["limitations"])
     assert len(compiled["claims"]) == 1
 
-    # 5) Distillation caps confidence at <= 0.5 and keeps draft status
-    article = {
-        "evidence_id": card.id,
-        "url": revision["canonical_url"],
-        "text": revision["body"],
-        "text_complete": True,
-        "content_kind": "video_transcript",
-        "source_text_scope": "corrected_transcript",
-        "provenance": revision["provider"],
-    }
-    payload, outcome, reason = wd._distill_one_with_status(
-        {"id": "yt-page", "_require_articles": True, "_source_articles": [article]},
-        lambda prompt: json.dumps({
-            "action": "create", "kind": "concept", "title": "13F 포지션 변화",
-            "summary": "수페TV의 13F 해석", "body": "수페TV는 틸 매크로 13F 변화를 소개했다 [S1].",
-            "status": "reviewed", "confidence": 0.95,
-        }, ensure_ascii=False),
-    )
-    assert outcome == "created", reason
-    assert payload["status"] == "draft"
-    assert payload["confidence"] <= 0.5
-
 
 def test_long_youtube_transcript_routes_to_chunking_when_over_budget(tmp_path, monkeypatch):
     monkeypatch.setenv("STOCK_REPORT_REPORTS_DIR", str(tmp_path / "reports"))
@@ -472,8 +449,8 @@ def test_youtube_url_gate_rejects_malformed_or_parameter_smuggled_urls(bad_url):
         "source_text_scope": "corrected_transcript",
         "provenance": "youtube_tracker:수페tv",
     }
-    assert wd._full_body_source_class(article) == ""
-    assert not wd._article_is_eligible(article)
+    assert wiki_source_revision.full_body_source_class(article) == ""
+    assert not wiki_source_revision.article_is_eligible(article)
     assert not pilot.is_youtube_tracker_source({
         "provider": "youtube_tracker:수페tv",
         "scope": "corrected_transcript",

@@ -1,10 +1,12 @@
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 
 import pytest
 import requests
 
-from reports import source_collector as collector, wiki_distillation
+from reports import source_collector as collector
+from reports.wiki_source_revision import SourceGateError, build_revision
 
 
 def _card(body, url="https://t.me/insidertracking/60001"):
@@ -29,12 +31,6 @@ def _fetch(monkeypatch, tmp_path, html):
     return collector.fetch_telegram_channel_events(["insidertracking"])[0]
 
 
-def _archived_page(event, tmp_path):
-    page = {"id": "source-message-test", "source_refs": [event["text_path"]]}
-    wiki_distillation._attach_article_context([page], cache_dir=tmp_path / "empty-cache")
-    return page
-
-
 def test_direct_telegram_parser_retains_message_beyond_display_limit():
     body = "Earnings discussion " + "source detail " * 350 + "END-OF-MESSAGE"
     message = collector._telegram_messages_from_html(_card(body), "insidertracking")[0]
@@ -52,12 +48,9 @@ def test_collected_message_is_rereadable_from_archive_without_event_queue(monkey
     manifest = json.loads(Path(event["manifest_path"]).read_text())
     assert manifest["text_complete"] is True
     original = Path(event["raw_path"]).read_bytes()
-    page = _archived_page(event, tmp_path)
-    assert len(page["_source_articles"]) == 1
-    article = page["_source_articles"][0]
-    assert article["text"] == body
-    assert article["text_complete"] is True
-    assert wiki_distillation._article_is_eligible(article)
+    revision = build_revision(event, now=datetime.now(timezone.utc))
+    assert revision["body"] == body
+    assert revision["provenance_class"] == "community"
     assert Path(event["raw_path"]).read_bytes() == original
 
 
@@ -95,9 +88,8 @@ def test_jina_title_fallback_remains_explicitly_incomplete(monkeypatch, tmp_path
     assert event["body_coverage"] == "partial"
     manifest = json.loads(Path(event["manifest_path"]).read_text())
     assert manifest["text_complete"] is False
-    page = _archived_page(event, tmp_path)
-    assert not any(wiki_distillation._article_is_eligible(article)
-                   for article in page["_source_articles"])
+    with pytest.raises(SourceGateError, match="body_incomplete"):
+        build_revision(event, now=datetime.now(timezone.utc))
 
 
 @pytest.mark.parametrize("url", ["https://t.me/other_channel/60001",
@@ -114,5 +106,6 @@ def test_long_complete_message_is_preserved_but_requires_chunk_pipeline(monkeypa
     event = _fetch(monkeypatch, tmp_path, _card(body))
     assert event["body_raw"] == body
     assert Path(event["text_path"]).read_text() == body
-    page = _archived_page(event, tmp_path)
-    assert "chunk pipeline required" in page["_source_text_error"]
+    with pytest.raises(SourceGateError, match="source_budget_exceeded"):
+        build_revision(event, now=datetime.now(timezone.utc))
+    assert build_revision(event, now=datetime.now(timezone.utc), allow_chunking=True)["body"] == body

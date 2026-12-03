@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from agent_console import wiki, wiki_contract
-from reports import wiki_distillation
 
 
 @pytest.fixture(autouse=True)
@@ -18,55 +17,6 @@ def isolated_wiki(monkeypatch, tmp_path):
     wiki._CACHE.clear()
     yield
     wiki._CACHE.clear()
-
-
-def test_raw_body_is_compiled_once_into_persistent_cited_knowledge(tmp_path):
-    path = tmp_path / "raw.txt"
-    path.write_text("Capacity expanded in September. Demand remained uncertain.")
-    original_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-    document = wiki_contract.read_raw_document(path, roots=[tmp_path])
-    page = {"id": "source-test", "title": "Capacity", "surface": "market",
-            "kind": "source_digest", "status": "draft", "_require_articles": True,
-            "_source_articles": [{"evidence_id": "e1", "url": "https://example.com/source",
-                "text": document["text"], "content_kind": "article"}]}
-
-    def llm(prompt):
-        assert document["text"] in prompt
-        assert "append-only" in prompt
-        return json.dumps({"action": "create", "kind": "risk", "title": "Capacity demand mismatch",
-            "summary": "Capacity is not realized demand.",
-            "body": "September capacity expanded [S1]. Demand remains uncertain; verify orders before attributing revenue growth [S1]."})
-
-    payload, status, _ = wiki_distillation._distill_one_with_status(page, llm)
-    assert status == "created"
-    saved = wiki.upsert_page(payload)
-    wiki._CACHE.clear()
-    loaded = wiki.get_page(saved["id"])
-    assert "verify orders" in loaded["body"]
-    assert "https://example.com/source" in loaded["body"]
-    assert loaded["evidence_ids"] == ["e1"]
-    assert loaded["status"] == "draft"
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hash
-    assert wiki.list_pages(query="Capacity demand mismatch", surface="market")[0]["id"] == saved["id"]
-
-
-def test_link_only_digest_does_not_become_claimed_fulltext_knowledge():
-    page = {"id": "source-links", "body": "https://example.com/source",
-            "source_refs": ["https://example.com/source"], "_require_articles": True}
-    payload, status, reason = wiki_distillation._distill_one_with_status(
-        page, lambda _: pytest.fail("link-only input invoked LLM"))
-    assert payload is None
-    assert status == "failed"
-    assert "unavailable" in reason
-
-
-def test_unsupported_citations_cannot_be_saved_as_knowledge():
-    page = {"id": "source-invalid", "_source_articles": [{"evidence_id": "e1",
-        "url": "https://example.com/a", "text": "Original text", "content_kind": "article"}]}
-    payload, status, _ = wiki_distillation._distill_one_with_status(page, lambda _: json.dumps(
-        {"action": "create", "kind": "concept", "title": "Invalid", "body": "Invented [S9]."}))
-    assert payload is None
-    assert status == "failed"
 
 
 def test_supported_answer_can_be_filed_and_retrieved_with_citations():

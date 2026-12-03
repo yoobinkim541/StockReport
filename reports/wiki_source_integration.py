@@ -9,9 +9,9 @@ import re
 from typing import Callable, TypedDict
 
 from agent_console import wiki
-from reports import wiki_distillation
+from lib.structured_output import parse_object
 from reports.wiki_source_compiler import (
-    CompiledSource, addition_grounding_violation, financial_alias_groups, normalized_term)
+    CompiledSource, addition_grounding_violation, financial_alias_groups, normalized_term, resolve_citations)
 from reports.source_publishers import TELEGRAM_CHANNELS
 from reports.wiki_source_revision import SourceRevision
 
@@ -72,7 +72,7 @@ def _json_response(prompt: str, llm_fn: Callable[[str], str | None]) -> dict:
     response = llm_fn(prompt)
     if not isinstance(response, str) or len(response) > 100_000:
         raise ValueError("proposal_response_invalid")
-    payload = wiki_distillation._parse_structured_object(response)
+    payload = parse_object(response)
     if payload is None:
         raise ValueError("proposal_response_invalid")
     return payload
@@ -400,8 +400,7 @@ def validate_integration(payload: dict, compiled: CompiledSource, source: Source
                 raise ValueError("proposal_claim_invalid")
             if any(addition["as_of"] != compiled_claims[cid]["as_of"] for cid in ids):
                 raise ValueError("proposal_claim_date_invalid")
-            body = wiki_distillation._resolve_article_citations(_text(addition["body"]),
-                        [{"url": source["canonical_url"]}], [])
+            body = resolve_citations(_text(addition["body"]), [source["canonical_url"]])
             if body is None:
                 raise ValueError("citation_invalid")
             normalized.append({**addition, "scope": _text(addition["scope"]), "body": body[0]})

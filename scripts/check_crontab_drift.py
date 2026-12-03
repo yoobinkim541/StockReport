@@ -14,7 +14,6 @@ RELEVANT_MARKERS = (
     "reports/source_collector.py",
     "wiki_archive.log",
     "reports.wiki_health_check",
-    "reports.wiki_distillation",
     "reports.wiki_dedup_batch",
     "reports.wiki_autonomous_curator",
     "reports.wiki_backfill",

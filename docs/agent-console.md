@@ -118,7 +118,7 @@ uv run python -m reports.source_wiki_curator --hours 48 --limit 0
 
 The production crontab runs it shortly after `reports/source_collector.py`, so newly collected source events become qmd-searchable wiki context without waiting for a chat autocuration pass.
 
-The old 6-hourly `reports.wiki_distillation` cron is retired (it only ever ran in dry-run mode). Source → wiki compilation now runs through the systemd `stock-report-public-wiki` timer (`scripts/run_public_wiki_rollout.py`); `reports/wiki_distillation.py` remains as a helper library.
+The old 6-hourly `reports.wiki_distillation` cron is retired and the module is removed. Source → wiki compilation runs through the systemd `stock-report-public-wiki` timer (`scripts/run_public_wiki_rollout.py`).
 
 ## Evidence/Wiki/Strategy Context
 

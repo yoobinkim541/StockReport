@@ -10,10 +10,97 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
-from reports import raw_archive, wiki_distillation
+from agent_console import shared_memory
+from reports import raw_archive
 from reports.evidence_cards import event_to_evidence_card
+from reports.source_publishers import publisher
 
 PROTOCOL_VERSION = 1
+MAX_SOURCE_ARTICLE_CHARS = 20_000   # longer bodies compile only through the chunk pipeline
+
+
+def full_body_source_class(article: dict) -> str:
+    """Return a narrowly recognized non-editorial full-body source class."""
+    if article.get("text_complete") is not True:
+        return ""
+    content_kind = str(article.get("content_kind") or "").lower()
+    scope = str(article.get("source_text_scope") or "").lower()
+    provenance = str(article.get("provenance") or "").lower()
+    try:
+        parsed = urlsplit(str(article.get("url") or ""))
+    except ValueError:
+        return ""
+    if parsed.scheme != "https" or parsed.fragment or parsed.username or parsed.password:
+        return ""
+    if provenance == "youtube_tracker" or provenance.startswith("youtube_tracker:"):
+        youtube_watch = (
+            parsed.netloc.lower() == "www.youtube.com"
+            and parsed.path == "/watch"
+            and re.fullmatch(r"v=[A-Za-z0-9_-]{11}", parsed.query) is not None
+        )
+        youtube_short = (
+            parsed.netloc.lower() == "youtu.be"
+            and not parsed.query
+            and re.fullmatch(r"/[A-Za-z0-9_-]{11}/?", parsed.path) is not None
+        )
+        if (
+            (youtube_watch or youtube_short)
+            and content_kind in {"video_transcript", "transcript", "analysis"}
+            and scope in {"corrected_transcript", "video_transcript", "extracted_text"}
+        ):
+            return "youtube_creator"
+        return ""
+    if parsed.query:
+        return ""
+
+    if content_kind in {"community_signal", "analysis", "news", "earnings", "info", "breaking", "premarket",
+                        "broker_comment"}:
+        telegram = re.fullmatch(r"telegram:([a-z0-9_]+)", provenance)
+        message = re.fullmatch(r"/(?:s/)?([a-z0-9_]+)/\d+/?", parsed.path, re.I)
+        if (telegram and parsed.netloc.lower() == "t.me" and message
+                and telegram.group(1).lower() == message.group(1).lower()
+                and scope in {"article_fulltext", "public_message", "extracted_text"}):
+            # 증권사가 운영하는 채널의 글은 커뮤니티 전달 글과 다른 등급으로 다룬다 (source_publishers).
+            return "sell_side" if publisher(provenance)["role"] == "sell_side" else "community"
+        if (provenance in {"arca", "arca:stock"} and parsed.netloc.lower() == "arca.live"
+                and re.fullmatch(r"/b/stock/\d+/?", parsed.path)
+                and scope in {"article_fulltext", "authorized_article", "rendered_article", "extracted_text"}):
+            return "community"
+
+    if (content_kind in {"unknown", "series_notes"} and provenance == "fred"
+            and parsed.netloc.lower() == "fred.stlouisfed.org"
+            and re.fullmatch(r"/series/[A-Za-z0-9_-]+/?", parsed.path)
+            and scope in {"series_notes", "extracted_text"}):
+        return "fred_series_notes"
+    return ""
+
+
+def article_is_eligible(article: dict) -> bool:
+    """Whether a complete body may be compiled: a recognized full-body class or a complete editorial text."""
+    if not str(article.get("text") or "").strip():
+        return False
+    url = str(article.get("url") or "").strip()
+    if len(url) > shared_memory.ARTIFACT_REF_MAX_CHARS:
+        return False
+    if not (url or str(article.get("evidence_id") or "").strip()):
+        return False
+    provenance = str(article.get("provenance") or "").lower()
+    # Provider-specific provenance must not fall through to editorial validation.
+    if provenance.split(":", 1)[0] in {"arca", "telegram", "fred", "youtube_tracker"}:
+        return bool(full_body_source_class(article))
+    if url:
+        try:
+            parsed = urlsplit(url)
+            if (parsed.scheme not in {"https", "http"} or not parsed.hostname
+                    or parsed.username or parsed.password):
+                return False
+        except ValueError:
+            return False
+    return (
+        str(article.get("content_kind") or "").lower() in {"article", "news", "report", "analysis"}
+        and str(article.get("source_text_scope") or "").lower()
+        in {"article_fulltext", "source_event_body", "extracted_text", "ocr_extracted_text", "attached_source_body"}
+    )
 
 
 class SourceRevision(TypedDict):
@@ -179,9 +266,9 @@ def build_revision(event: dict, *, now: datetime, allow_chunking: bool = False) 
                "source_text_scope": article_scope}
     if provider == "fred" and content_kind == "series_notes":
         article["content_kind"] = "series_notes"
-    if not wiki_distillation._article_is_eligible(article):
+    if not article_is_eligible(article):
         raise SourceGateError("source_class_ineligible")
-    source_class = wiki_distillation._full_body_source_class(article) or (
+    source_class = full_body_source_class(article) or (
         "ocr_report" if scope == "ocr_extracted_text" else "editorial")
     identity = {"protocol_version": PROTOCOL_VERSION, "provider": provider,
                 "canonical_url": url, "raw_sha256": raw_hash, "text_sha256": text_hash,
@@ -196,7 +283,7 @@ def build_revision(event: dict, *, now: datetime, allow_chunking: bool = False) 
         "observed_evidence_ids": [event_to_evidence_card(event, now=now).id], "role": "support",
         "content_kind": content_kind,
     }
-    if len(body) > wiki_distillation.MAX_SOURCE_ARTICLE_CHARS and not allow_chunking:
+    if len(body) > MAX_SOURCE_ARTICLE_CHARS and not allow_chunking:
         raise SourceGateError("source_budget_exceeded", details={k: v for k, v in revision.items() if k != "body"})
     return revision
 

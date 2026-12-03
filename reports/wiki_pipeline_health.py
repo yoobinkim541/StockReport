@@ -286,35 +286,8 @@ def _page_source_refs(page: dict[str, Any]) -> list[str]:
     return [_clean(ref, 120) for ref in (page.get("source_refs") or []) if _clean(ref, 120)]
 
 
-def _evidence_fingerprint(page: dict[str, Any]) -> str:
-    from reports import wiki_distillation
-
-    return wiki_distillation._evidence_fingerprint(page)
-
-
 def _has_non_conversation_source_refs(page: dict[str, Any]) -> bool:
     return wiki.has_non_conversation_source_refs(page)
-
-
-def distillation_queue_health(pages: list[dict[str, Any]]) -> dict[str, Any]:
-    """Return selector-ordered queue IDs/counts for only the supplied corpus.
-
-    Pending includes linked refresh retries; refresh_due includes only eligible
-    fingerprint refreshes. Legacy selectors without a refresh predicate report
-    zero refreshes. No pages are loaded, changed, or distilled.
-    """
-    from reports import wiki_distillation
-
-    candidates = wiki_distillation.select_distillation_candidates(pages, limit=len(pages))
-    refresh_due = getattr(wiki_distillation, "_refresh_due", lambda page: False)
-    queue_ids = [page["id"] for page in candidates]
-    refresh_ids = [page["id"] for page in candidates if refresh_due(page)]
-    return {
-        "distillation_pending_count": len(queue_ids),
-        "distillation_queue_ids": queue_ids,
-        "refresh_due_count": len(refresh_ids),
-        "refresh_due_ids": refresh_ids,
-    }
 
 
 def _build_reverse_links(pages: list[dict[str, Any]]) -> dict[str, set[str]]:
@@ -535,11 +508,6 @@ def _source_digest_backlinks(
             if _page_status(backlink_page) == "archived":
                 continue
             judgment_backlinks.append(backlink_id)
-        state = page.get("distillation_state") or {}
-        try:
-            distillation_attempts = max(0, int(state.get("attempts") or 0))
-        except (TypeError, ValueError):
-            distillation_attempts = 0
         rows.append({
             "id": page_id,
             "title": _page_title(page),
@@ -549,15 +517,6 @@ def _source_digest_backlinks(
             "judgment_backlinks": judgment_backlinks,
             "linked_to_judgment": bool(judgment_backlinks),
             "has_source_refs": _has_non_conversation_source_refs(page),
-            "distillation_status": _clean(
-                state.get("status") or "pending", 40
-            ).lower() or "pending",
-            "distillation_attempts": distillation_attempts,
-            "distillation_result_id": _clean(state.get("last_result_id") or "", 100),
-            "distillation_reason": _clean(state.get("reason") or "", 240),
-            "has_evidence": bool(page.get("evidence_ids") or page.get("conflicting_evidence_ids")),
-            "distillation_evidence_fingerprint": _clean(state.get("evidence_fingerprint") or "", 100),
-            "current_evidence_fingerprint": _evidence_fingerprint(page),
         })
     return rows
 
@@ -571,66 +530,14 @@ def _summarize_curation_health(pages: list[dict[str, Any]]) -> dict[str, Any]:
         page for page in source_digests
         if page["has_source_refs"] and page["open_questions"] == 0 and not page["linked_to_judgment"]
     ]
-    distillation_states = Counter(page.get("distillation_status") or "pending" for page in source_digests)
-    by_id = {_page_id(page): page for page in pages if _page_id(page)}
-    orphaned_judgments = [
-        page for page in unlinked
-        if page.get("distillation_result_id")
-        and _page_status(by_id.get(page["distillation_result_id"], {})) == "archived"
-    ]
-    orphaned_ids = {page["id"] for page in orphaned_judgments}
-    refresh_due = [
-        page for page in unlinked
-        if page.get("has_evidence")
-        and (
-            page.get("distillation_evidence_fingerprint")
-            or page["distillation_status"] == "created"
-        )
-        and page.get("distillation_evidence_fingerprint") != page.get("current_evidence_fingerprint")
-    ]
-    refresh_due_ids = {page["id"] for page in refresh_due}
-    intentional_skips = [
-        page for page in unlinked
-        if page["distillation_status"] == "skipped"
-        and page["id"] not in refresh_due_ids
-    ]
-    actionable_unlinked = [
-        page for page in unlinked
-        if page["id"] in refresh_due_ids
-        or page["distillation_status"] in {"pending", "created"}
-        or (page["distillation_status"] == "failed" and int(page.get("distillation_attempts") or 0) < 3)
-    ]
-    distillation_pending_count = sum(
-        1
-        for page in source_digests
-        if not page["linked_to_judgment"]
-        and (
-            page["distillation_status"] == "pending"
-            or page["distillation_status"] == "created"
-            or page["id"] in refresh_due_ids
-            or (
-                page["distillation_status"] == "failed"
-                and int(page.get("distillation_attempts") or 0) < 3
-            )
-        )
-    )
     return {
         "source_digest_count": len(source_digests),
         "source_digest_linked_count": len(linked),
         "source_digest_unlinked_count": len(unlinked),
         "source_digest_unlinked_pages": unlinked,
-        "actionable_unlinked_count": len(actionable_unlinked),
-        "intentional_skip_count": len(intentional_skips),
-        "orphaned_judgment_count": len(orphaned_judgments),
-        "refresh_due_count": len(refresh_due),
         "ready_for_promotion_count": len(ready_for_promotion),
         "ready_for_promotion_pages": ready_for_promotion,
         "linked_source_digest_pages": linked,
-        "distillation_pending_count": distillation_pending_count,
-        "distillation_created_count": int(distillation_states.get("created", 0)),
-        "distillation_skipped_count": int(distillation_states.get("skipped", 0)),
-        "distillation_failed_count": int(distillation_states.get("failed", 0)),
-        **distillation_queue_health(pages),
     }
 
 
@@ -728,9 +635,9 @@ def _recommendations(
             "action": "journal의 실패 사유 코드와 복구 대기 operation을 확인하고, 자동 실행 로그·타이머를 복구하세요.",
         })
 
-    # source_digest → 판단 카드 자동 증류는 은퇴했다(reports/wiki_distillation.py 문서 참고). 미연결
-    # source_digest 수는 curation_health 에 데이터로만 남기고, 운영자가 실제로 손댈 수 있는 것 —
-    # 원문 출처 없이 reviewed/stable 로 올라간 문서 — 만 권장 액션으로 낸다.
+    # source_digest → 판단 카드 자동 증류는 은퇴했다. 미연결 source_digest 수는 curation_health 에
+    # 데이터로만 남기고, 운영자가 실제로 손댈 수 있는 것 — 원문 출처 없이 reviewed/stable 로
+    # 올라간 문서 — 만 권장 액션으로 낸다.
     promoted_missing = int(wiki_section.get("source_missing_for_promoted_count") or 0)
     if promoted_missing:
         recs.append({
@@ -855,10 +762,7 @@ def format_pipeline_health_report(report: dict[str, Any]) -> str:
     lines.append(
         f"큐레이션: source_digest {curation_section.get('source_digest_count', 0)} · "
         f"linked {curation_section.get('source_digest_linked_count', 0)} · "
-        f"unlinked {curation_section.get('source_digest_unlinked_count', 0)} · "
-        f"actionable {curation_section.get('actionable_unlinked_count', 0)} · "
-        f"pending {curation_section.get('distillation_pending_count', 0)} · "
-        f"intentional-skip {curation_section.get('intentional_skip_count', 0)}"
+        f"unlinked {curation_section.get('source_digest_unlinked_count', 0)}"
     )
     lines.append(
         f"상태: reviewed {status_counts.get('reviewed', 0)} · stable {status_counts.get('stable', 0)} · "

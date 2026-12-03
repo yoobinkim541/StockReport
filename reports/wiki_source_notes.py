@@ -16,11 +16,12 @@ import tarfile
 import time
 import uuid
 
-from reports import raw_archive, wiki_distillation
+from reports import raw_archive
 from reports.wiki_source_chunks import _aggregate, source_chunks
 from reports.wiki_source_compiler import validate_compilation
 from reports.wiki_source_journal import Journal, _encoded, _identity
-from reports.wiki_source_revision import PROTOCOL_VERSION, _canonical_url, _provider
+from reports.wiki_source_revision import (PROTOCOL_VERSION, _canonical_url, _provider, article_is_eligible,
+                                          full_body_source_class)
 from scripts.run_public_wiki_pilot import is_public as _is_public_message, source_allowed
 
 
@@ -251,7 +252,7 @@ def _source(source: dict, revision_id: str, *, now: datetime) -> dict:
     article = {"text": body, "url": url, "provenance": source["provider"], "text_complete": True,
                "content_kind": _text(source.get("content_kind")),
                "source_text_scope": "article_fulltext" if scope in {"authorized_article", "rendered_article"} else scope}
-    if not wiki_distillation._article_is_eligible(article):
+    if not article_is_eligible(article):
         raise ValueError("source_note_source_class_invalid")
     if source["provider"] in {"saveticker", "saveticker_report_pdf"}:
         from urllib.parse import urlsplit
@@ -259,7 +260,7 @@ def _source(source: dict, revision_id: str, *, now: datetime) -> dict:
         if (parsed.hostname not in {"saveticker.com", "www.saveticker.com"} or parsed.query
                 or source["provider"] == "saveticker" and not re.fullmatch(r"/news/[A-Za-z0-9_-]+/?", parsed.path)):
             raise ValueError("source_note_source_class_invalid")
-    provenance = wiki_distillation._full_body_source_class(article) or (
+    provenance = full_body_source_class(article) or (
         "ocr_report" if scope == "ocr_extracted_text" else "editorial")
     identity = {"protocol_version": PROTOCOL_VERSION, "provider": source["provider"],
         "canonical_url": url, "raw_sha256": _sha(raw), "text_sha256": _sha(text),
