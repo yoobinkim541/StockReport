@@ -35,6 +35,10 @@ RETRY_AFTER = timedelta(hours=6)   # a post that failed is not tried again soone
 # per attempt left half of the 519 unfinished sources needing 4+ attempts six hours apart (37 candidates left at the
 # median, 104 at the 90th percentile). Ten passes cover 100 candidates on Hive and 200 on Codex.
 ROUTE_PASSES = 10
+# The unit stops a run at TimeoutStartSec=90min (deploy/stock-report-public-wiki.service). One source took up to
+# 37 minutes (p99 26, p50 2; 419 sources over six days to 2026-12-02), and two runs hit the limit mid-source. A
+# source therefore starts only within the first 50 minutes; the rest wait for the next run 30 minutes later.
+SOURCE_START_CUTOFF_SECONDS = 50 * 60
 MIN_TEXT_CHARS = 20   # below this a post is a bare link, an image caption or a price tick
 _URL = re.compile(r'https?://\S+|www\.\S+')
 BACKUP_RETENTION = 30   # events.jsonl 백업 보존 개수 (매 apply run마다 ~20MB 생성)
@@ -701,6 +705,7 @@ def main(argv=None):
     journal = Journal(raw_archive.reports_root() / 'public-wiki-pilot-20261013')
     budget_path = journal.root / 'automatic-budget.json'
     now = datetime.now(timezone.utc)
+    started = time.monotonic()
     usage = llm_cli.codex_usage() if args.apply else None
     busy = provider_busy(usage)
     # While the Codex account is busy the run goes on with the providers that do not draw on it, if any.
@@ -718,7 +723,7 @@ def main(argv=None):
             print(json.dumps(summary), flush=True)
             return 0
     with discover_source_batch(journal, now, limit=args.source_limit) as batch:
-        return _run_batch(args, journal, budget_path, now, batch, usage, providers)
+        return _run_batch(args, journal, budget_path, now, batch, usage, providers, started)
 
 
 def recover_source_effects(journal):
@@ -741,7 +746,8 @@ def recover_source_effects(journal):
             os.environ['AGENT_CONSOLE_QMD_ENABLED'] = original_qmd
 
 
-def _run_batch(args, journal, budget_path, now, batch, usage=None, providers=None):
+def _run_batch(args, journal, budget_path, now, batch, usage=None, providers=None, started=None):
+    started = time.monotonic() if started is None else started
     candidates, relevant_events, already_pending, discovery_stats = batch
     topic_sources, topic_reasons = resume_topic_sources(journal, now)
     if not args.apply:
@@ -805,7 +811,11 @@ def _run_batch(args, journal, budget_path, now, batch, usage=None, providers=Non
                                 retry_before=(now - RETRY_AFTER).isoformat(),
                                 resumable=lambda source: source['revision_id'] in routing_resumes)
         results = []
-        for source in chosen:
+        time_deferred = 0
+        for index, source in enumerate(chosen):
+            if time.monotonic() - started > SOURCE_START_CUTOFF_SECONDS:
+                time_deferred = len(chosen) - index
+                break
             # Fresh research may use the whole day's limit the moment it appears and is first in the list;
             # everything after it is spread over the day.
             attempt = quota.reserve(budget_path, source['revision_id'],
@@ -830,6 +840,8 @@ def _run_batch(args, journal, budget_path, now, batch, usage=None, providers=Non
                    **({'providers': providers} if providers else {}),
                    'discovery': discovery_stats,
                    'resume_unavailable': len(reasons) + len(topic_reasons), 'unrestricted_pipeline_enabled': pipeline._mode_enabled()}
+        if time_deferred:
+            summary['time_deferred'] = time_deferred
         if topic_recovery:
             summary['topic_recovery'] = topic_recovery
         if source_recovery:

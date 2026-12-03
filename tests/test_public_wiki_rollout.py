@@ -620,6 +620,33 @@ def test_one_refused_source_in_a_productive_batch_keeps_the_service_green(tmp_pa
     assert summary['attempted'] == 2 and 'service_failures' not in summary
 
 
+def test_no_new_source_starts_after_the_run_time_cutoff(tmp_path, monkeypatch, capsys):
+    """서비스 TimeoutStartSec 안에 끝나도록 50분이 지나면 남은 원문은 다음 회차로 넘긴다 — 한도도 쓰지 않는다."""
+    from types import SimpleNamespace
+    runner = module()
+    root = _apply_setup(runner, tmp_path, monkeypatch)
+    monkeypatch.setattr(runner, 'load_source_events', lambda **kw: iter([{'n': 1}, {'n': 2}, {'n': 3}]))
+    monkeypatch.setattr(runner.wiki_source_revision, 'discover_revisions', lambda events, **kw: {
+        'eligible': [{'revision_id': format(events[0]['n'], '064x'), 'role': 'evidence',
+                      'provider': 'telegram:public_channel', 'scope': 'public_message',
+                      'canonical_url': f"https://t.me/public_channel/{events[0]['n']}",
+                      'published_at': f"2026-10-0{events[0]['n']}"}], 'unavailable': []})
+    monkeypatch.setattr(runner.pipeline, '_pending_source', lambda *args: True)
+    clock = [0.0]
+    monkeypatch.setattr(runner, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def slow_source(*args, **kw):
+        clock[0] += 30 * 60
+        return {'data_committed': 1}
+    monkeypatch.setattr(runner, 'process', slow_source)
+
+    assert runner.main() == 0
+    summary = json.loads(capsys.readouterr().out.splitlines()[-1])
+    # 0분·30분에 시작한 두 건만 처리했고, 60분째의 세 번째 원문은 시작하지 않았다.
+    assert (summary['attempted'], summary['time_deferred']) == (2, 1)
+    assert runner.quota.status(root / 'automatic-budget.json')['count'] == 2
+
+
 def test_unanswered_compile_gives_the_reservation_back_and_ends_the_batch(tmp_path, monkeypatch, capsys):
     runner = module()
     root = _apply_setup(runner, tmp_path, monkeypatch)
