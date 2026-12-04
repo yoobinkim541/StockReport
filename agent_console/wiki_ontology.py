@@ -721,9 +721,15 @@ def _unreviewed(record: dict, *, reviewer: bool) -> bool:
 
 
 def needs_review(record: dict, page: dict) -> bool:
-    """추출은 끝났는데 반대 검토를 아직 받지 않은 추출 모델 제안이 있는 페이지."""
-    return ((record.get("review") or {}).get("input_hash") != record.get("input_hash")
-            and _unreviewed(record, reviewer=False) and is_extracted(record, page))
+    """추출은 끝났는데 반대 검토를 아직 받지 않은 추출 모델 제안이 있는 페이지.
+
+    검토 뒤에 다시 추출했으면(``extracted_at`` > ``reviewed_at``) 판정 없는 관계를 다시 묻는다. claim 을 다시 읽기만
+    하면 입력 해시가 그대로라 해시만으로는 새 관계를 놓친다. 판정이 무효였던 옛 관계도 이때 한 번 더 묻는다.
+    """
+    review = record.get("review") or {}
+    stale = (review.get("input_hash") != record.get("input_hash")
+             or str(review.get("reviewed_at") or "") < str(record.get("extracted_at") or ""))
+    return stale and _unreviewed(record, reviewer=False) and is_extracted(record, page)
 
 
 def needs_cross_review(record: dict, page: dict) -> bool:

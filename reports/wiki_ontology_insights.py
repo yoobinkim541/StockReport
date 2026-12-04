@@ -285,7 +285,11 @@ def extract_relations(pages: list[dict], extractions: dict, *, llm_fn: LlmFn, ma
                     record["entities"].append(entity)
         for page_id, record in by_page.items():
             review = record.get("review")
-            if review and page_id not in grew and review.get("input_hash") == records[page_id].get("input_hash"):
+            if not review:
+                continue
+            if page_id in grew:
+                del record["review"]  # 새 관계는 반대 검토를 받아야 한다 — claim 을 다시 읽기만 하면 입력 해시가 그대로다
+            elif review.get("input_hash") == records[page_id].get("input_hash"):
                 record["review"] = {**review, "input_hash": record["input_hash"]}  # 새 관계가 없으면 검토를 잇는다
         records.update(by_page)
         summary["pages"] += len(batch)

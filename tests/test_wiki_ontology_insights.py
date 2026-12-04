@@ -414,6 +414,24 @@ def test_out_of_domain_relations_are_dropped_and_unrejected_evidence_is_reread_f
     assert job.drop_out_of_domain(pages, extractions) == {"relations": 0, "claims": 0}
 
 
+def test_rereading_a_claim_reopens_review_though_the_page_did_not_change():
+    extractions = _reviewed(SOURCES)
+    page = SOURCES[0]
+    # drop_out_of_domain 이 c1-0 을 다시 읽게 한 상태 — 페이지 claim 은 그대로다.
+    extractions["pages"]["src-1"]["claim_keys"].remove(wo.claim_key(wo.page_claims(page)[0]))
+
+    job.extract_relations(SOURCES, extractions, llm_fn=lambda prompt: (_extraction_reply(prompt), "codex"), max_calls=3)
+
+    record = extractions["pages"]["src-1"]
+    assert record["input_hash"] == wo.page_input_hash(page)
+    assert [[p["id"] for p in waiting] for _, waiting in job.review_batches(SOURCES, extractions)] == [["src-1"]]
+    # 검토 기록이 남은 채 다시 추출된 페이지도 판정 없는 관계를 다시 묻고, 그 뒤 검토가 있으면 닫는다.
+    record["review"] = {"input_hash": record["input_hash"], "reviewed_at": "2026-11-01T00:00:00+00:00", "reviewer": "hive"}
+    assert wo.needs_review(record, page)
+    record["review"]["reviewed_at"] = "2099-01-01T00:00:00+00:00"
+    assert not wo.needs_review(record, page)
+
+
 def test_reviewer_proposed_opposite_relation_makes_the_pair_contested():
     extractions = _extracted(SOURCES)
 
