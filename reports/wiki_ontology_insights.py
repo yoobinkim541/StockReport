@@ -34,9 +34,10 @@ from agent_console import wiki, wiki_ontology
 from agent_console.wiki_ontology import ENTITY_TAG_PREFIX, ENTITY_TYPES, INSIGHT_KIND
 from reports.source_publishers import ROLES, publisher
 
-# 운영 실측(2026-11-15, Codex medium): claim 13건 51초, 44건 78초. Codex 호출 상한이 90초라 30건으로 묶는다.
-MAX_CLAIMS_PER_CALL = 30
-MAX_CHARS_PER_CALL = 7000
+# 운영 실측(Codex medium): claim 13건 51초, 44건 78초(2026-11-15), 45건 82초(2026-12-04). 호출당 고정 비용이
+# 50초 남짓이라 묶음이 클수록 claim 당 비용이 준다. 공급자 한도 120초 안에 들고, 넘기면 다음 공급자가 남은 60초에 답한다.
+MAX_CLAIMS_PER_CALL = 45
+MAX_CHARS_PER_CALL = 10000
 PROVIDER_TIMEOUT = 120
 MAX_INSIGHT_CLAIMS = 28
 MIN_INSIGHT_CLAIMS = 4

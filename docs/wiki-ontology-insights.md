@@ -159,10 +159,11 @@ uv run python -m reports.wiki_ontology_insights --apply    # 추출·반대 검�
 호출 상한은 `--extract-calls` / `WIKI_ONTOLOGY_EXTRACT_CALLS` (기본 6), `--review-calls` / `WIKI_ONTOLOGY_REVIEW_CALLS`
 (기본 6, 반대 검토와 되검토에 각각 적용), `--insights` / `WIKI_INSIGHT_MAX_PER_RUN` (기본 3). 검토자 제공자 순서는 `WIKI_ONTOLOGY_REVIEW_PROVIDERS`
 (기본: `WIKI_STRUCTURED_PROVIDERS` 를 한 칸 돌린 순서 — 운영 순서 `codex,hive,hermes` 에서는 Codex 가 추출하면 Hive 가 먼저 검토하고, 응답이 없으면 Hermes 로 넘어간다). 되검토는 추출과 같은 순서로 부른다. 이 잡은 `.env` 를 직접 읽는다 — 읽지 않으면 Codex 가 계정에서 못 쓰는 기본 모델로 떠서 Hermes 혼자 세 역할을 다 한다 (2026-11-16 운영에서 확인). 크론은 6시간마다 (`deploy/crontab.stock-report`, 잠금 `/tmp/wiki_ontology.lock`, 로그 `/tmp/wiki_ontology.log`).
-LLM 은 `lib.llm_cli.structured_chat` (`WIKI_STRUCTURED_PROVIDERS` 순서, 운영은 Codex → Hive → Hermes) 를 쓴다. 관계 추출 프롬프트는 claim 30건 묶음이라
-Codex 응답이 60초를 넘기도 해서 (운영 실측: 13건 51초, 44건 78초) 공급자별 한도를 120초로 올려 부른다. Codex 호출의 자체 상한(90초)도 이 잡에서는 120초로 맞춘다
+LLM 은 `lib.llm_cli.structured_chat` (`WIKI_STRUCTURED_PROVIDERS` 순서, 운영은 Codex → Hive → Hermes) 를 쓴다. 관계 추출 프롬프트는 claim 45건·10,000자
+묶음이라 Codex 응답이 60초를 넘긴다 (운영 실측: 13건 51초, 44건 78초, 45건 82초 — 호출당 고정 비용이 50초 남짓이라 묶음을 키웠다).
+그래서 공급자별 한도를 120초로 올려 부른다. Codex 호출의 자체 상한(90초)도 이 잡에서는 120초로 맞춘다
 (`AGENT_CONSOLE_CODEX_TIMEOUT` 을 따로 정했으면 그 값). 검토 프롬프트 한 건이 77초 걸린 실측이 있다.
-전체 180초 상한은 그대로다.
+전체 180초 상한은 그대로라 Codex 가 120초를 넘기면 다음 공급자가 남은 60초 안에 답한다.
 
 ## 한계
 
