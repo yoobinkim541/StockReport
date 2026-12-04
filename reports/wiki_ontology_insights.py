@@ -12,7 +12,7 @@
 
 호출 수는 ``WIKI_ONTOLOGY_EXTRACT_CALLS`` (기본 6), ``WIKI_ONTOLOGY_REVIEW_CALLS`` (기본 6),
 ``WIKI_INSIGHT_MAX_PER_RUN`` (기본 3) 으로 제한한다. 추출 대기가 밀리면 대기 배치의 1/4 까지 늘리되
-``WIKI_ONTOLOGY_MAX_CALLS`` (기본 18) 를 넘지 않는다 — 기본 상한만으로는 대기 페이지가 줄지 않고 쌓였다.
+``WIKI_ONTOLOGY_MAX_CALLS`` (기본 24) 를 넘지 않는다 — 18 로는 대기 830페이지를 비우는 데 3주가 걸렸다.
 검토자 제공자 순서는 ``WIKI_ONTOLOGY_REVIEW_PROVIDERS`` (기본: ``WIKI_STRUCTURED_PROVIDERS`` 를 한 칸 돌린 순서).
 """
 from __future__ import annotations
@@ -835,7 +835,7 @@ def _held_tickers() -> set[str]:
 
 def _adaptive_calls(pending_calls: int) -> int:
     base = _int_env("WIKI_ONTOLOGY_EXTRACT_CALLS", 6)
-    cap = max(base, _int_env("WIKI_ONTOLOGY_MAX_CALLS", 18))
+    cap = max(base, _int_env("WIKI_ONTOLOGY_MAX_CALLS", 24))
     return min(cap, max(base, -(-pending_calls // 4)))
 
 
