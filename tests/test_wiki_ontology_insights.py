@@ -314,17 +314,79 @@ def test_review_records_verdicts_adds_the_omitted_opposite_and_runs_once_per_ext
     assert job.review_batches(SOURCES, extractions) == []
     assert job.review_relations(SOURCES, extractions, llm_fn=reviewer, max_calls=4)["calls"] == 0
 
-    # claim 이 바뀌어 다시 추출하면 예전 판정은 버리고 새로 검토한다.
-    changed = [_source_page(1, ["이란 긴장으로 유가가 3% 올랐다.", "새 문장이 추가됐다."]), *SOURCES[1:]]
-    job.extract_relations(changed, extractions, llm_fn=lambda prompt: (_extraction_reply(prompt), "openrouter"), max_calls=3)
-    assert "review" not in extractions["pages"]["src-1"]
+    # 새 claim 이 붙으면 그 claim 만 읽고, 검토를 마친 관계와 판정은 그대로 둔다.
+    grown = [_source_page(1, ["이란 긴장으로 유가가 3% 올랐다.", "유가 상승으로 정유주가 강세였다.",
+                              "이란 긴장이 다시 높아져 유가가 3% 올랐다는 보도가 이어졌다."]), *SOURCES[1:]]
+    seen: list[str] = []
+
+    def extractor(prompt: str) -> tuple[str, str]:
+        seen.append(prompt)
+        return _extraction_reply(prompt), "openrouter"
+
+    job.extract_relations(grown, extractions, llm_fn=extractor, max_calls=3)
+    record = extractions["pages"]["src-1"]
+    assert len(seen) == 1 and [line for line in seen[0].splitlines() if line.startswith("- [c")] == [
+        "- [c1] 이란 긴장이 다시 높아져 유가가 3% 올랐다는 보도가 이어졌다."]
+    assert record["relations"][0]["review"]["verdict"] == "view" and "review" not in record["relations"][1]
     # 추출한 모델이 검토까지 답하면 그 판정은 받지 않고 페이지를 대기로 남긴다.
-    again = job.review_relations(changed, extractions, llm_fn=reviewer, max_calls=4)
+    again = job.review_relations(grown, extractions, llm_fn=reviewer, max_calls=4)
     assert (again["pages"], again["refused_same_model"]) == (0, 1)
-    assert "review" not in extractions["pages"]["src-1"] and len(job.review_batches(changed, extractions)) == 1
-    other = job.review_relations(changed, extractions, max_calls=4,
+    assert len(job.review_batches(grown, extractions)) == 1
+    other = job.review_relations(grown, extractions, max_calls=4,
                                  llm_fn=lambda prompt, barred: (_review_reply(prompt), "hermes"))
-    assert (other["pages"], other["refused_same_model"]) == (1, 0)
+    assert (other["pages"], other["relations"], other["refused_same_model"]) == (1, 1, 0)
+    assert [r["review"]["verdict"] for r in record["relations"]] == ["view", "keep"]
+
+
+def _reviewed(pages: list[dict]) -> dict:
+    extractions = _extracted(pages)
+    job.review_relations(pages, extractions, max_calls=4, llm_fn=lambda prompt, barred: (_review_reply(prompt), "hermes"))
+    return extractions
+
+
+def _empty_reply(prompt: str) -> tuple[str, str]:
+    return json.dumps({"entities": [], "relations": []}), "codex"
+
+
+def test_new_claim_without_relations_keeps_the_page_reviewed():
+    extractions = _reviewed(SOURCES)
+    grown = [_source_page(1, ["이란 긴장으로 유가가 3% 올랐다.", "유가 상승으로 정유주가 강세였다.",
+                              "정유사 실적 발표가 다음 주로 잡혔다."]), *SOURCES[1:]]
+    assert [len(wo.page_claims(page)) for page in job.pending_pages(grown, extractions)] == [1]
+
+    summary = job.extract_relations(grown, extractions, llm_fn=_empty_reply, max_calls=3)
+
+    record = extractions["pages"]["src-1"]
+    assert summary["pages"] == 1 and job.pending_pages(grown, extractions) == []
+    assert record["review"]["input_hash"] == record["input_hash"] == wo.page_input_hash(grown[0])
+    assert record["relations"][0]["review"]["verdict"] == "keep"
+    assert job.review_batches(grown, extractions) == []
+
+
+def test_records_without_claim_keys_are_stamped_while_they_still_match():
+    extractions = _reviewed(SOURCES)
+    for record in extractions["pages"].values():
+        record.pop("claim_keys")
+    changed = [_source_page(2, ["OPEC 증산 합의로 유가 상단이 제한된다는 관측이 나왔다.", "새 증산 일정이 공개됐다."])]
+    pages = [SOURCES[0], *changed, *SOURCES[2:]]
+
+    # src-2 는 이미 바뀌어 옛 기록이 무엇을 읽었는지 알 수 없다 — 그 페이지만 처음부터 다시 읽는다.
+    assert job.stamp_claim_keys(pages, extractions) == 3
+    assert [(page["id"], len(wo.page_claims(page))) for page in job.pending_pages(pages, extractions)] == [("src-2", 2)]
+    grown = [_source_page(1, ["이란 긴장으로 유가가 3% 올랐다.", "유가 상승으로 정유주가 강세였다.", "추가 문장."]), *pages[1:]]
+    assert {page["id"]: len(wo.page_claims(page)) for page in job.pending_pages(grown, extractions)} == {
+        "src-1": 1, "src-2": 2}
+
+
+def test_rewritten_claim_is_reread_and_its_old_relation_dropped():
+    extractions = _reviewed(SOURCES)
+    rewritten = [_source_page(1, ["이란 긴장 보도는 사실이 아니었다.", "유가 상승으로 정유주가 강세였다."]), *SOURCES[1:]]
+    assert [[c["text"] for c in wo.page_claims(page)] for page in job.pending_pages(rewritten, extractions)] == [
+        ["이란 긴장 보도는 사실이 아니었다."]]
+
+    job.extract_relations(rewritten, extractions, llm_fn=_empty_reply, max_calls=3)
+
+    assert extractions["pages"]["src-1"]["relations"] == []
 
 
 def test_reviewer_proposed_opposite_relation_makes_the_pair_contested():
@@ -411,6 +473,7 @@ def test_pages_proposed_by_different_models_are_reviewed_in_separate_calls():
     other = _source_page(5, ["이란 긴장으로 유가가 3% 올랐다."])
     extractions["pages"]["src-5"] = {
         **record, "input_hash": wo.page_input_hash(other), "extractor": "hermes",
+        "claim_keys": [wo.claim_key(claim) for claim in wo.page_claims(other)],
         "relations": [{**record["relations"][0], "evidence": [{"page_id": "src-5", "claim_id": "c5-0"}]}]}
     pages = [*SOURCES, other]
     barred_seen: list[frozenset] = []

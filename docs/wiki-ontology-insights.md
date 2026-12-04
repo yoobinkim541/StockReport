@@ -13,7 +13,7 @@
 | `reports/wiki_ontology_insights.py` | 배치. 관계 추출 → 반대 검토 → 컴파일 → 인사이트 작성. |
 | `reports/source_publishers.py` | 출처 이름 → 발행자·관점 표. 수집 분류와 온톨로지의 독립 출처 계산이 같이 쓴다. |
 | `dashboard/wiki_ontology_view.py` | AI 위키 화면의 "온톨로지·인사이트" 구역. |
-| `<llm-wiki>/ontology/extractions.json` | 페이지별 관계 추출 캐시 (claim 해시가 같으면 다시 부르지 않는다). |
+| `<llm-wiki>/ontology/extractions.json` | 페이지별 관계 추출 캐시. 읽은 claim 의 지문(`claim_keys`, id+문장)을 남겨, 페이지에 claim 이 붙으면 새 claim 만 다시 읽는다. |
 | `<llm-wiki>/ontology/ontology.json`, `ontology.md` | 컴파일된 그래프와 사람이 읽는 요약. 매 실행마다 전체 재계산. |
 
 그래프는 페이지 레코드에 저장하지 않는다. 원본은 claim 이고 그래프는 언제든 다시 만들 수 있는 파생물이다.
@@ -51,8 +51,11 @@
   - 기각된 관계는 그래프에서 빠지지만 추출 캐시에는 사유와 함께 남고, `ontology.json` 의 `rejected` 와
     `ontology.md` 의 "검토에서 기각된 관계" 목록으로 사람이 되짚어 볼 수 있다. 기각 사유는 검토 모델의 판단이며
     코드로 다시 검증하지 않는다.
-- 검토는 추출 한 번에 한 번이다. claim 이 바뀌어 다시 추출하면 다시 검토한다. 검토 호출이 실패하면 그 페이지는
-  대기로 남고 관계는 `unreviewed` 로 그래프에 들어간다.
+- 추출과 검토는 claim 단위로 이어 간다. 페이지에 claim 이 붙거나 문장이 바뀌면 그 claim 만 다시 추출해 기존 기록에
+  더하고, 바뀐 claim 에 기댄 관계는 버린다. 검토는 판정이 없는 관계만 받고, 새 관계가 없으면 이전 검토를 잇는다.
+  `claim_keys` 가 없는 옛 기록은 claim 이 그대로일 때 실행 첫머리에서 지문을 적고(`stamp_claim_keys`), 이미 바뀐
+  기록은 페이지 전체를 한 번 다시 읽는다. 검토 호출이 실패하면 그 페이지는 대기로 남고 관계는 `unreviewed` 로
+  그래프에 들어간다.
 - `ontology.md` 와 화면은 발행자별 claim 비중과 검토 결과(유지·견해로 낮춤·기각·검토자 추가와 그 되검토·미검토)를
   맨 위에 보여 준다. 검토가 끝난 페이지를 어느 제공자가 추출·검토·되검토했는지도 같이 적는다 (`stats.models`).
 - 인사이트 프롬프트는 claim 마다 발행자를 붙이고, 한 발행자의 claim 만 인용한 판단은 그렇게 밝히게 한다.

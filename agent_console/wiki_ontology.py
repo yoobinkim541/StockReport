@@ -356,9 +356,37 @@ def page_claims(page: dict) -> list[dict]:
             if isinstance(claim, dict) and claim.get("claim_id") and str(claim.get("text") or "").strip()]
 
 
+def claim_key(claim: dict) -> str:
+    """claim id 와 문장의 지문. 같은 id 의 문장이 바뀌면 다른 claim 으로 본다."""
+    return hashlib.sha256(f"{claim['claim_id']}\x1f{claim['text']}".encode("utf-8")).hexdigest()[:16]
+
+
 def page_input_hash(page: dict) -> str:
     rows = sorted(f"{claim['claim_id']}\x1f{claim['text']}" for claim in page_claims(page))
     return hashlib.sha256("\x1e".join(rows).encode("utf-8")).hexdigest()
+
+
+def covered_claim_keys(record: dict, page: dict) -> set[str]:
+    """추출 캐시가 이미 읽은 claim 의 ``claim_key``.
+
+    claim 장부는 합치기만 하므로(``wiki._merge_claim_ledgers``) 페이지가 바뀌어도 대개 claim 이 붙을 뿐이다.
+    ``claim_keys`` 가 없는 옛 기록은 입력 해시가 지금 claim 과 같을 때만 전부 읽은 것으로 본다.
+    """
+    if isinstance(record.get("claim_keys"), list):
+        return {str(key) for key in record["claim_keys"]}
+    if record.get("input_hash") and record["input_hash"] == page_input_hash(page):
+        return {claim_key(claim) for claim in page_claims(page)}
+    return set()
+
+
+def pending_claims(record: dict, page: dict) -> list[dict]:
+    """페이지 claim 중 아직 추출하지 않은 것 — 새로 붙었거나 문장이 바뀐 claim."""
+    covered = covered_claim_keys(record, page)
+    return [claim for claim in page_claims(page) if claim_key(claim) not in covered]
+
+
+def is_extracted(record: dict, page: dict) -> bool:
+    return not pending_claims(record, page)
 
 
 def _iso_day(*values: object) -> str:
@@ -642,19 +670,22 @@ def learned_entities(extractions: dict) -> list[dict]:
     return list(rows.values())
 
 
+def _unreviewed(record: dict, *, reviewer: bool) -> bool:
+    return any((relation.get("origin") == "reviewer") is reviewer and "review" not in relation
+               for relation in record.get("relations") or [])
+
+
 def needs_review(record: dict, page: dict) -> bool:
-    """추출은 끝났는데 반대 검토가 아직 없는 페이지 (검토할 추출 모델 제안이 있는 경우만)."""
-    return (record.get("input_hash") == page_input_hash(page)
-            and any(relation.get("origin") != "reviewer" for relation in record.get("relations") or [])
-            and (record.get("review") or {}).get("input_hash") != record.get("input_hash"))
+    """추출은 끝났는데 반대 검토를 아직 받지 않은 추출 모델 제안이 있는 페이지."""
+    return ((record.get("review") or {}).get("input_hash") != record.get("input_hash")
+            and _unreviewed(record, reviewer=False) and is_extracted(record, page))
 
 
 def needs_cross_review(record: dict, page: dict) -> bool:
     """반대 검토는 끝났는데, 검토자가 더한 관계를 다른 쪽이 아직 되검토하지 않은 페이지."""
     review = record.get("review") or {}
-    return (record.get("input_hash") == page_input_hash(page) and review.get("input_hash") == record.get("input_hash")
-            and "cross" not in review
-            and any(relation.get("origin") == "reviewer" for relation in record.get("relations") or []))
+    return (review.get("input_hash") == record.get("input_hash") and "cross" not in review
+            and _unreviewed(record, reviewer=True) and is_extracted(record, page))
 
 
 def compile_ontology(pages: Iterable[dict], extractions: dict | None = None, *, generated_at: str,
@@ -681,8 +712,9 @@ def compile_ontology(pages: Iterable[dict], extractions: dict | None = None, *, 
         page_id = str(page.get("id"))
         seen_day = _iso_day(page.get("updated_at"), page.get("created_at"))
         record = (extractions.get("pages") or {}).get(page_id) or {}
-        extracted_pages += record.get("input_hash") == page_input_hash(page)
-        if record.get("input_hash") == page_input_hash(page) and (record.get("review") or {}).get("input_hash") == record["input_hash"]:
+        extracted = is_extracted(record, page)
+        extracted_pages += extracted
+        if extracted and (record.get("review") or {}).get("input_hash") == record["input_hash"]:
             review_stats["pages_reviewed"] += 1
             models["extractor"][record.get("extractor") or UNKNOWN_MODEL] += 1
             models["reviewer"][record["review"].get("reviewer") or UNKNOWN_MODEL] += 1

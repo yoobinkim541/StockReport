@@ -251,7 +251,10 @@ def test_reviewer_additions_are_cross_checked_like_any_other_proposal():
     assert "추출 기록 없음 1 → 검토 hermes 1 → 되검토 codex 1" in wo.render_markdown(ontology)
     assert "— 검토자 제안" in wo.render_markdown(ontology)
     assert not wo.needs_cross_review(record, page)
+    # 되검토는 판정이 없는 검토자 제안이 남았을 때만 다시 연다.
     del record["review"]["cross"]
+    assert not wo.needs_cross_review(record, page)
+    record["relations"].append(_relation("negative_for", "institution:fed", "sector:banks", "p1", "c", origin="reviewer"))
     assert wo.needs_cross_review(record, page)
 
 

@@ -137,11 +137,45 @@ def _int_env(name: str, default: int) -> int:
 # ── 1. 관계 추출 ────────────────────────────────────────────────────────
 
 def pending_pages(pages: list[dict], extractions: dict) -> list[dict]:
-    """claim 이 추출 캐시와 다른 페이지. 최근에 바뀐 지식부터."""
+    """아직 추출하지 않은 claim 이 있는 페이지. 최근에 바뀐 지식부터.
+
+    돌려주는 페이지는 사본이고, ``source_knowledge.claims`` 에 아직 읽지 않은 claim 만 남긴다 —
+    새 claim 이 붙은 페이지는 그 claim 만 다시 읽는다.
+    """
     records = extractions.get("pages") or {}
-    rows = [page for page in wiki_ontology.knowledge_pages(pages)
-            if (records.get(str(page.get("id"))) or {}).get("input_hash") != wiki_ontology.page_input_hash(page)]
+    rows = []
+    for page in wiki_ontology.knowledge_pages(pages):
+        claims = wiki_ontology.pending_claims(records.get(str(page.get("id"))) or {}, page)
+        if claims:
+            rows.append({**page, "source_knowledge": {"claims": claims}})
     return sorted(rows, key=lambda page: (str(page.get("updated_at") or ""), str(page.get("id"))), reverse=True)
+
+
+def stamp_claim_keys(pages: list[dict], extractions: dict) -> int:
+    """``claim_keys`` 가 없는 옛 기록 중 지금 claim 과 같은 것에 읽은 claim 을 적어 둔다.
+
+    적어 두지 않으면 페이지에 claim 이 붙는 순간 옛 기록이 무엇을 읽었는지 알 수 없어 페이지 전체를 다시 읽는다.
+    """
+    records = extractions.get("pages") or {}
+    stamped = 0
+    for page in wiki_ontology.knowledge_pages(pages):
+        record = records.get(str(page.get("id")))
+        if record and not isinstance(record.get("claim_keys"), list) and wiki_ontology.is_extracted(record, page):
+            record["claim_keys"] = sorted(wiki_ontology.claim_key(claim) for claim in wiki_ontology.page_claims(page))
+            stamped += 1
+    return stamped
+
+
+def _carried_relations(relations: list[dict], page_id: str, unchanged: set[str]) -> list[dict]:
+    """이 페이지의 근거 claim 이 그대로인 관계만 남긴다. 근거가 하나도 안 남으면 관계를 버린다."""
+    out = []
+    for relation in relations:
+        evidence = relation.get("evidence") or []
+        kept = [item for item in evidence
+                if str(item.get("page_id")) != page_id or str(item.get("claim_id")) in unchanged]
+        if kept:
+            out.append(relation if len(kept) == len(evidence) else {**relation, "evidence": kept})
+    return out
 
 
 def batches(pages: list[dict]) -> list[list[dict]]:
@@ -164,8 +198,13 @@ def batches(pages: list[dict]) -> list[list[dict]]:
 
 def extract_relations(pages: list[dict], extractions: dict, *, llm_fn: LlmFn, max_calls: int,
                       save: Callable[[dict], None] | None = None) -> dict:
-    """대기 페이지를 ``max_calls`` 번까지 추출해 ``extractions`` 를 갱신한다."""
+    """대기 페이지를 ``max_calls`` 번까지 추출해 ``extractions`` 를 갱신한다.
+
+    이미 추출한 페이지에 claim 이 붙었으면 새 claim 의 관계만 기존 기록에 더하고, 검토를 마친 관계는 그대로 둔다.
+    """
     lexicon = wiki_ontology.seed_lexicon(wiki_ontology.learned_entities(extractions))
+    current = {str(page.get("id")): page for page in wiki_ontology.knowledge_pages(pages)}
+    records = extractions.setdefault("pages", {})
     summary = {"calls": 0, "failed_calls": 0, "pages": 0, "relations": 0, "new_entities": 0, "rejected": {}}
     failures = 0
     for batch in batches(pending_pages(pages, extractions))[:max(0, max_calls)]:
@@ -184,20 +223,39 @@ def extract_relations(pages: list[dict], extractions: dict, *, llm_fn: LlmFn, ma
             lexicon.add(entity)
         for code, count in result["rejected"].items():
             summary["rejected"][code] = summary["rejected"].get(code, 0) + count
-        by_page: dict[str, dict] = {
-            str(page["id"]): {"input_hash": wiki_ontology.page_input_hash(page), "extracted_at": _now(),
-                              "extractor": provider, "entities": [], "relations": []}
-            for page in batch
-        }
+        extracted_at = _now()
+        by_page: dict[str, dict] = {}
+        for view in batch:
+            page_id = str(view["id"])
+            page = current[page_id]
+            previous = records.get(page_id) or {}
+            covered = wiki_ontology.covered_claim_keys(previous, page)
+            claims = wiki_ontology.page_claims(page)
+            # 옛 기록이 무엇을 읽었는지 모르면(빈 집합) 처음부터 다시 읽은 것으로 기록을 새로 쓴다.
+            unchanged = {str(claim["claim_id"]) for claim in claims if wiki_ontology.claim_key(claim) in covered}
+            by_page[page_id] = {
+                "input_hash": wiki_ontology.page_input_hash(page), "extracted_at": extracted_at, "extractor": provider,
+                "claim_keys": sorted(wiki_ontology.claim_key(claim) for claim in claims),
+                "entities": list(previous.get("entities") or []) if covered else [],
+                "relations": _carried_relations(previous.get("relations") or [], page_id, unchanged) if covered else [],
+                **({"review": previous["review"]} if covered and previous.get("review") else {}),
+            }
         entities = {entity["id"]: entity for entity in result["entities"]}
+        grew: set[str] = set()
         for relation in result["relations"]:
-            record = by_page[relation["evidence"][0]["page_id"]]
+            home = relation["evidence"][0]["page_id"]
+            grew.add(home)
+            record = by_page[home]
             record["relations"].append(relation)
             for side in ("from", "to"):
                 entity = entities.get(relation[side])
                 if entity and entity not in record["entities"]:
                     record["entities"].append(entity)
-        extractions.setdefault("pages", {}).update(by_page)
+        for page_id, record in by_page.items():
+            review = record.get("review")
+            if review and page_id not in grew and review.get("input_hash") == records[page_id].get("input_hash"):
+                record["review"] = {**review, "input_hash": record["input_hash"]}  # 새 관계가 없으면 검토를 잇는다
+        records.update(by_page)
         summary["pages"] += len(batch)
         summary["relations"] += len(result["relations"])
         summary["new_entities"] += len(result["entities"])
@@ -275,7 +333,7 @@ def review_relations(pages: list[dict], extractions: dict, *, llm_fn: ReviewFn, 
     failures = 0
     for shown, waiting in review_batches(pages, extractions)[:max(0, max_calls)]:
         proposals = [relation for page in waiting for relation in records[str(page["id"])].get("relations") or []
-                     if relation.get("origin") != "reviewer"]
+                     if relation.get("origin") != "reviewer" and "review" not in relation]
         prompt, keymap, relmap = wiki_ontology.build_review_request(shown, proposals, lexicon)
         barred = _barred(records[str(page["id"])].get("extractor") for page in waiting)
         summary["calls"] += 1
@@ -304,12 +362,19 @@ def review_relations(pages: list[dict], extractions: dict, *, llm_fn: ReviewFn, 
         waiting_ids = [str(page["id"]) for page in waiting]
         for page_id in waiting_ids:
             record = records[page_id]
-            record["relations"] = [relation for relation in record["relations"] if relation.get("origin") != "reviewer"]
             record["review"] = {"input_hash": record["input_hash"], "reviewed_at": _now(), "reviewer": provider}
         entities = {entity["id"]: entity for entity in result["missed"]["entities"]}
         for entity in entities.values():
             lexicon.add(entity)
+        # 새 claim 만 다시 검토할 때 검토자가 이미 기록에 있는 관계를 "빠졌다"고 다시 낼 수 있다.
+        present = {(relation["type"], relation["from"], relation["to"])
+                   for page_id in waiting_ids for relation in records[page_id]["relations"]}
+        added = 0
         for relation in result["missed"]["relations"]:
+            if (relation["type"], relation["from"], relation["to"]) in present:
+                continue
+            present.add((relation["type"], relation["from"], relation["to"]))
+            added += 1
             home = relation["evidence"][0]["page_id"]
             record = records[home if home in waiting_ids else waiting_ids[0]]
             record["relations"].append({**relation, "origin": "reviewer"})
@@ -319,7 +384,7 @@ def review_relations(pages: list[dict], extractions: dict, *, llm_fn: ReviewFn, 
                     record["entities"].append(entity)
         summary["pages"] += len(waiting)
         summary["relations"] += len(proposals)
-        summary["added"] += len(result["missed"]["relations"])
+        summary["added"] += added
         if provider:
             summary["reviewers"][provider] = summary["reviewers"].get(provider, 0) + 1
         if save:
@@ -338,7 +403,7 @@ def _cross_review(pages: list[dict], extractions: dict, lexicon: wiki_ontology.L
     failures = 0
     for shown, waiting in review_batches(pages, extractions, cross=True)[:max(0, max_calls)]:
         proposals = [relation for page in waiting for relation in records[str(page["id"])].get("relations") or []
-                     if relation.get("origin") == "reviewer"]
+                     if relation.get("origin") == "reviewer" and "review" not in relation]
         prompt, keymap, relmap = wiki_ontology.build_review_request(shown, proposals, lexicon, additions=False)
         barred = _barred(records[str(page["id"])]["review"].get("reviewer") for page in waiting)
         summary["calls"] += 1
@@ -762,6 +827,7 @@ def run(*, apply: bool = False, extract_calls: int | None = None, review_calls: 
         if auto and os.getenv("WIKI_ONTOLOGY_REVIEW_CALLS") is None:
             review_calls = max(review_calls, extract_calls)  # 새로 추출한 페이지가 곧 검토 대기가 된다
     report: dict = {"apply": apply, "generated_at": _now(), "pending_pages": len(pending),
+                    "pending_claims": sum(len(wiki_ontology.page_claims(page)) for page in pending),
                     "pending_calls": pending_calls, "extract_calls": extract_calls, "review_calls": review_calls,
                     "pending_review_calls": len(review_batches(pages, extractions)),
                     "pending_cross_review_calls": len(review_batches(pages, extractions, cross=True))}
@@ -771,6 +837,7 @@ def run(*, apply: bool = False, extract_calls: int | None = None, review_calls: 
 
     if apply:
         report["pruned"] = prune_extractions(pages, extractions)
+        report["stamped"] = stamp_claim_keys(pages, extractions)
         report["extraction"] = extract_relations(pages, extractions, llm_fn=llm_fn, max_calls=extract_calls, save=save)
         report["review"] = review_relations(pages, extractions, llm_fn=review_llm_fn, max_calls=review_calls,
                                             cross_llm_fn=cross_llm_fn, save=save)
