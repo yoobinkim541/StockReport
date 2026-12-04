@@ -151,12 +151,17 @@ def relation_domain_ok(relation_type: str, from_type: str, to_type: str) -> bool
 def resolve_relation(relation: dict, lexicon: Lexicon) -> tuple[str, str] | None:
     """캐시 관계의 양끝을 지금 사전의 정식 개체로 바꾼다. 모르는 타입·개체이거나 자기 자신을 가리키면 None.
 
-    옛 추출이 만든 중복·일반어 개체는 ``seed_lexicon`` 이 정식 개체로 합치거나(merged) 버렸다.
+    옛 추출이 만든 중복·일반어 개체는 ``seed_lexicon`` 이 정식 개체로 합치거나(merged) 버렸다(None).
+    종목 개체(``company:META``)는 claim 매칭 전이라도 찾는다 — 매칭 순서에 따라 관계가 붙었다 빠지지 않게.
     """
-    source = lexicon.merged.get(relation.get("from"), relation.get("from"))
-    target = lexicon.merged.get(relation.get("to"), relation.get("to"))
-    if (relation.get("type") not in RELATION_TYPES or source not in lexicon.entities
-            or target not in lexicon.entities or source == target):
+    def end(value: object) -> str | None:
+        entity_id = lexicon.merged.get(value, value)
+        if entity_id in lexicon.entities:
+            return entity_id
+        return lexicon.ticker_id(entity_id) if isinstance(entity_id, str) else None
+
+    source, target = end(relation.get("from")), end(relation.get("to"))
+    if relation.get("type") not in RELATION_TYPES or not source or not target or source == target:
         return None
     return source, target
 
@@ -321,20 +326,26 @@ class Lexicon:
                     hits.append((start, self._ticker_entity(ticker)))
         return list(dict.fromkeys(entity_id for _, entity_id in sorted(hits, key=lambda item: item[0])))
 
+    def ticker_id(self, text: str) -> str | None:
+        """``company:META``·``asset:SPY`` 처럼 종목 사전에 있는 티커 id 를 사전 개체로. 아니면 None.
+
+        종목 개체는 claim 에서 처음 매칭될 때 만들어지므로, 매칭 전에도 id 로 찾을 수 있게 한다.
+        """
+        if not self._use_tickers or ":" not in text or text.split(":", 1)[0] not in {"company", "asset"}:
+            return None
+        import ticker_names
+
+        ticker = text.split(":", 1)[1].upper()
+        return self._ticker_entity(ticker) if ticker in ticker_names._ALL_TICKERS else None
+
     def resolve(self, value: object) -> str | None:
         """LLM 이 쓴 id·이름을 사전의 개체 id 로. 모르면 None."""
         text = str(value or "").strip()
         if text in self.entities:
             return text
-        owner = self._alias_owner.get(normalize(text))
+        owner = self._alias_owner.get(normalize(text)) or self.ticker_id(text)
         if owner:
             return owner
-        if ":" in text and text.split(":", 1)[0] in {"company", "asset"} and self._use_tickers:
-            import ticker_names
-
-            ticker = text.split(":", 1)[1].upper()
-            if ticker in ticker_names._ALL_TICKERS:
-                return self._ticker_entity(ticker)
         hits = self.match(text)
         return hits[0] if len(hits) == 1 else None
 

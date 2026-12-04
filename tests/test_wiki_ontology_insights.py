@@ -394,16 +394,17 @@ def test_out_of_domain_relations_are_dropped_and_unrejected_evidence_is_reread_f
     record = extractions["pages"]["src-1"]
     valid = list(record["relations"])
 
-    def leads(claim_id: str, verdict: str) -> dict:  # 인물만 이끌 수 있다 — 국가→자산은 규칙 밖
-        return {"type": "leads", "from": "region:iran", "to": "asset:crude-oil", "note": "",
+    def leads(claim_id: str, verdict: str, source: str = "region:iran") -> dict:  # 인물만 이끌 수 있다
+        return {"type": "leads", "from": source, "to": "asset:crude-oil", "note": "",
                 "evidence": [{"page_id": "src-1", "claim_id": claim_id}],
                 "review": {"verdict": verdict, "reasons": [], "counter": []}}
 
-    record["relations"] += [leads("c1-1", "keep"), leads("c1-0", "reject")]
+    # 종목 개체는 claim 에서 매칭되기 전이라도 id 로 찾아 규칙을 적용한다.
+    record["relations"] += [leads("c1-1", "keep"), leads("c1-0", "reject"), leads("c1-1", "view", "company:META")]
     newer = {**_source_page(5, ["이란 긴장 속 원유 재고가 줄었다."]), "updated_at": "2026-12-04T00:00:00+00:00"}
     pages = [*SOURCES, newer]
 
-    assert job.drop_out_of_domain(pages, extractions) == {"relations": 2, "claims": 1}
+    assert job.drop_out_of_domain(pages, extractions) == {"relations": 3, "claims": 1}
     assert record["relations"] == valid
     ontology = wo.compile_ontology(pages, extractions, generated_at="2026-12-04T00:00:00+00:00")
     assert "domain_dropped" not in ontology["stats"]["review"]
