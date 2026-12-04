@@ -24,6 +24,10 @@
 - 개체 타입: `company` `asset` `indicator` `institution` `person` `region` `sector` `theme` `event`
 - 관계 타입: `belongs_to` `supplies` `competes_with` `partners_with` `owns` `leads` `regulates`
   `positive_for` `negative_for` `exposed_to` `conflicts_with`
+- 관계마다 양끝에 올 수 있는 개체 타입이 정해져 있다 (`RELATION_DOMAINS`, 2026-12-02). 추출·검토 프롬프트가 이 표를
+  보여 주고, 밖으로 나간 관계는 검증에서 버린다(`relation_domain_invalid`). 규칙 전에 추출돼 캐시에 남은 관계는
+  실행 첫머리에 지우고(`drop_out_of_domain`), 검토자가 기각하지 않은 것은 근거 claim 을 다시 읽게 한다.
+  추출 대기는 이미 읽은 페이지에 덧붙은 claim 을 먼저 처리한다.
 - 관계 상태: `asserted` 발행자 1곳 · `corroborated` 서로 다른 발행자 2곳 이상 · `contested` 경쟁 claim 이 있거나,
   같은 쌍에 `positive_for` 와 `negative_for` 가 함께 있거나, 검토자가 반대 근거 claim 을 댐
 - 서술 방식: `reported` 일어난 일·있는 사실로 전해짐 · `view` 누군가의 전망·평가·추천

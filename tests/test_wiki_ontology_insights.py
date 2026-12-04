@@ -389,6 +389,30 @@ def test_rewritten_claim_is_reread_and_its_old_relation_dropped():
     assert extractions["pages"]["src-1"]["relations"] == []
 
 
+def test_out_of_domain_relations_are_dropped_and_unrejected_evidence_is_reread_first():
+    extractions = _reviewed(SOURCES)
+    record = extractions["pages"]["src-1"]
+    valid = list(record["relations"])
+
+    def leads(claim_id: str, verdict: str) -> dict:  # 인물만 이끌 수 있다 — 국가→자산은 규칙 밖
+        return {"type": "leads", "from": "region:iran", "to": "asset:crude-oil", "note": "",
+                "evidence": [{"page_id": "src-1", "claim_id": claim_id}],
+                "review": {"verdict": verdict, "reasons": [], "counter": []}}
+
+    record["relations"] += [leads("c1-1", "keep"), leads("c1-0", "reject")]
+    newer = {**_source_page(5, ["이란 긴장 속 원유 재고가 줄었다."]), "updated_at": "2026-12-04T00:00:00+00:00"}
+    pages = [*SOURCES, newer]
+
+    assert job.drop_out_of_domain(pages, extractions) == {"relations": 2, "claims": 1}
+    assert record["relations"] == valid
+    ontology = wo.compile_ontology(pages, extractions, generated_at="2026-12-04T00:00:00+00:00")
+    assert "domain_dropped" not in ontology["stats"]["review"]
+    # 기각된 관계의 근거(c1-0)는 다시 읽지 않는다. 덧붙은 재독은 더 최근에 바뀐 새 페이지보다 먼저다.
+    assert [(page["id"], [c["claim_id"] for c in wo.page_claims(page)])
+            for page in job.pending_pages(pages, extractions)] == [("src-1", ["c1-1"]), ("src-5", ["c5-0"])]
+    assert job.drop_out_of_domain(pages, extractions) == {"relations": 0, "claims": 0}
+
+
 def test_reviewer_proposed_opposite_relation_makes_the_pair_contested():
     extractions = _extracted(SOURCES)
 

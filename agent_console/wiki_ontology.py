@@ -148,6 +148,26 @@ def relation_domain_ok(relation_type: str, from_type: str, to_type: str) -> bool
     return from_type in sources and to_type in targets
 
 
+def resolve_relation(relation: dict, lexicon: Lexicon) -> tuple[str, str] | None:
+    """캐시 관계의 양끝을 지금 사전의 정식 개체로 바꾼다. 모르는 타입·개체이거나 자기 자신을 가리키면 None.
+
+    옛 추출이 만든 중복·일반어 개체는 ``seed_lexicon`` 이 정식 개체로 합치거나(merged) 버렸다.
+    """
+    source = lexicon.merged.get(relation.get("from"), relation.get("from"))
+    target = lexicon.merged.get(relation.get("to"), relation.get("to"))
+    if (relation.get("type") not in RELATION_TYPES or source not in lexicon.entities
+            or target not in lexicon.entities or source == target):
+        return None
+    return source, target
+
+
+def out_of_domain(relation: dict, lexicon: Lexicon) -> bool:
+    """양끝은 풀리지만 관계 타입의 개체 타입 규칙(``RELATION_DOMAINS``)을 어기는 캐시 관계."""
+    ends = resolve_relation(relation, lexicon)
+    return ends is not None and not relation_domain_ok(
+        relation["type"], lexicon.entities[ends[0]]["type"], lexicon.entities[ends[1]]["type"])
+
+
 def _ticker_for_name(value: object) -> str | None:
     """이름이 곧 종목인지: 티커 표기('Meta'→META, 'CRWV') 또는 종목 사전의 정확한 이름·별칭('코어위브')."""
     import ticker_names
@@ -420,9 +440,23 @@ def _entity_rows(entities: Iterable[dict]) -> str:
     return "\n".join(f"- {e['id']} | {ENTITY_TYPES[e['type']]} | {e['name']}" for e in entities) or "- (없음)"
 
 
+def _domain_text(types: frozenset[str]) -> str:
+    if types == _ANY_TYPE:
+        return "any"
+    if len(_ANY_TYPE - types) <= 2:
+        return "any but " + "|".join(name for name in ENTITY_TYPES if name not in types)
+    return "|".join(name for name in ENTITY_TYPES if name in types)
+
+
 def _relation_type_rows() -> str:
-    return "\n".join(f"- {name}: {label}{' (대칭)' if symmetric else ' (from → to)'}"
-                     for name, (label, symmetric) in RELATION_TYPES.items())
+    """관계 타입과 허용 개체 타입. 도메인 밖 관계는 검증에서 버리므로 모델에게 미리 보여 준다."""
+    rows = []
+    for name, (label, symmetric) in RELATION_TYPES.items():
+        sources, targets = RELATION_DOMAINS[name]
+        ends = (f"either side: {_domain_text(sources)}" if symmetric
+                else f"from: {_domain_text(sources)}; to: {_domain_text(targets)}")
+        rows.append(f"- {name}: {label}{' (대칭)' if symmetric else ' (from → to)'} [{ends}]")
+    return "\n".join(rows)
 
 
 def build_extraction_request(pages: list[dict], lexicon: Lexicon) -> tuple[str, dict[str, dict]]:
@@ -752,13 +786,10 @@ def compile_ontology(pages: Iterable[dict], extractions: dict | None = None, *, 
     dropped: list[dict] = []
     for page_id, record in (extractions.get("pages") or {}).items():
         for relation in record.get("relations") or []:
-            relation_type = relation.get("type")
-            # 옛 추출이 만든 중복·일반어 개체는 seed_lexicon 이 정식 개체로 합치거나(merged) 버렸다(None).
-            source = lexicon.merged.get(relation.get("from"), relation.get("from"))
-            target = lexicon.merged.get(relation.get("to"), relation.get("to"))
-            if (relation_type not in RELATION_TYPES or source not in lexicon.entities or target not in lexicon.entities
-                    or source == target):
+            ends = resolve_relation(relation, lexicon)
+            if ends is None:
                 continue
+            relation_type, (source, target) = relation["type"], ends
             if not relation_domain_ok(relation_type, lexicon.entities[source]["type"], lexicon.entities[target]["type"]):
                 review_stats["domain_dropped"] += 1
                 continue

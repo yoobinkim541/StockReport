@@ -137,18 +137,20 @@ def _int_env(name: str, default: int) -> int:
 # ── 1. 관계 추출 ────────────────────────────────────────────────────────
 
 def pending_pages(pages: list[dict], extractions: dict) -> list[dict]:
-    """아직 추출하지 않은 claim 이 있는 페이지. 최근에 바뀐 지식부터.
+    """아직 추출하지 않은 claim 이 있는 페이지. 이미 읽은 페이지에 덧붙은 claim 먼저, 그다음 최근에 바뀐 지식부터.
 
-    돌려주는 페이지는 사본이고, ``source_knowledge.claims`` 에 아직 읽지 않은 claim 만 남긴다 —
-    새 claim 이 붙은 페이지는 그 claim 만 다시 읽는다.
+    덧붙은 claim 은 몇 건 안 돼 호출을 거의 쓰지 않고, 미뤄 두면 다 읽고 검토까지 마친 페이지가 미완으로 남는다.
+    돌려주는 페이지는 사본이고, ``source_knowledge.claims`` 에 아직 읽지 않은 claim 만 남긴다.
     """
     records = extractions.get("pages") or {}
     rows = []
     for page in wiki_ontology.knowledge_pages(pages):
         claims = wiki_ontology.pending_claims(records.get(str(page.get("id"))) or {}, page)
         if claims:
-            rows.append({**page, "source_knowledge": {"claims": claims}})
-    return sorted(rows, key=lambda page: (str(page.get("updated_at") or ""), str(page.get("id"))), reverse=True)
+            top_up = len(claims) < len(wiki_ontology.page_claims(page))
+            rows.append((top_up, {**page, "source_knowledge": {"claims": claims}}))
+    rows.sort(key=lambda row: (row[0], str(row[1].get("updated_at") or ""), str(row[1].get("id"))), reverse=True)
+    return [page for _, page in rows]
 
 
 def stamp_claim_keys(pages: list[dict], extractions: dict) -> int:
@@ -164,6 +166,35 @@ def stamp_claim_keys(pages: list[dict], extractions: dict) -> int:
             record["claim_keys"] = sorted(wiki_ontology.claim_key(claim) for claim in wiki_ontology.page_claims(page))
             stamped += 1
     return stamped
+
+
+def drop_out_of_domain(pages: list[dict], extractions: dict) -> dict[str, int]:
+    """관계 타입의 개체 타입 규칙(2026-12-02 도입)을 어기는 캐시 관계를 지운다.
+
+    규칙 전에 추출된 관계라 컴파일이 그래프에서 이미 빼고 있다. 검토자가 기각하지 않은 관계는 claim 이 무언가를
+    말했다는 뜻이므로, 그 근거 claim 의 지문을 ``claim_keys`` 에서 빼 다음 추출이 맞는 타입으로 다시 읽게 한다.
+    """
+    lexicon = wiki_ontology.seed_lexicon(wiki_ontology.learned_entities(extractions))
+    current = {str(page.get("id")): page for page in wiki_ontology.knowledge_pages(pages)}
+    summary = {"relations": 0, "claims": 0}
+    for page_id, record in (extractions.get("pages") or {}).items():
+        relations = record.get("relations") or []
+        outside = [wiki_ontology.out_of_domain(relation, lexicon) for relation in relations]
+        if not any(outside):
+            continue
+        record["relations"] = [relation for relation, bad in zip(relations, outside, strict=True) if not bad]
+        summary["relations"] += sum(outside)
+        reread = {str(item.get("claim_id"))
+                  for relation, bad in zip(relations, outside, strict=True)
+                  if bad and (relation.get("review") or {}).get("verdict") != "reject"
+                  for item in relation.get("evidence") or [] if str(item.get("page_id")) == page_id}
+        page = current.get(page_id)
+        if reread and page and isinstance(record.get("claim_keys"), list):
+            stale = {wiki_ontology.claim_key(claim) for claim in wiki_ontology.page_claims(page)
+                     if str(claim["claim_id"]) in reread}
+            record["claim_keys"] = [key for key in record["claim_keys"] if key not in stale]
+            summary["claims"] += len(stale)
+    return summary
 
 
 def _carried_relations(relations: list[dict], page_id: str, unchanged: set[str]) -> list[dict]:
@@ -838,6 +869,7 @@ def run(*, apply: bool = False, extract_calls: int | None = None, review_calls: 
     if apply:
         report["pruned"] = prune_extractions(pages, extractions)
         report["stamped"] = stamp_claim_keys(pages, extractions)
+        report["out_of_domain"] = drop_out_of_domain(pages, extractions)
         report["extraction"] = extract_relations(pages, extractions, llm_fn=llm_fn, max_calls=extract_calls, save=save)
         report["review"] = review_relations(pages, extractions, llm_fn=review_llm_fn, max_calls=review_calls,
                                             cross_llm_fn=cross_llm_fn, save=save)
