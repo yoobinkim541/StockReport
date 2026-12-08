@@ -21,12 +21,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 MODULES = [
     "reports.institution_watch",     # STOCK_BOT_TOKEN — 신규편입 알림
     "reports.source_pipeline",       # 수집기 env 오버라이드
+    "scripts.run_public_wiki_rollout",   # HIVE_API_KEY·Codex/Hermes 모델명 — 원문→위키 systemd 워커
+    "scripts.run_public_wiki_pilot",
+    "scripts.run_public_topic_pilot",
 ]
 
 
@@ -45,21 +50,26 @@ def test_env_dependent_report_modules_call_load_dotenv():
     )
 
 
-def test_importing_institution_watch_makes_env_file_values_visible(tmp_path, monkeypatch):
+@pytest.mark.parametrize("module, key", [
+    ("reports.institution_watch", "STOCK_BOT_TOKEN"),
+    # 2026-12-03 에 .env 를 대신 읽어 주던 wiki_distillation 이 지워지면서 워커가 닷새 동안 Hive 없이 돌았다.
+    ("scripts.run_public_wiki_rollout", "HIVE_API_KEY"),
+])
+def test_importing_an_entry_module_makes_env_file_values_visible(tmp_path, module, key):
     """실제 프로세스 재현 — 모듈 임포트만으로 .env 의 값이 os.environ 에 들어와야 한다."""
     env_file = tmp_path / ".env"
-    env_file.write_text("STOCK_BOT_TOKEN=probe-token-xyz\n", encoding="utf-8")
+    env_file.write_text(f"{key}=probe-token-xyz\n", encoding="utf-8")
 
     code = (
         "import sys, os; sys.path.insert(0, %r); os.chdir(%r);\n"
-        "import reports.institution_watch\n"
-        "print(os.getenv('STOCK_BOT_TOKEN'))\n"
-    ) % (str(ROOT), str(tmp_path))
+        "import %s\n"
+        "print(os.getenv(%r))\n"
+    ) % (str(ROOT), str(tmp_path), module, key)
     # ⚠️ 다른 테스트가 이미 같은 pytest 프로세스에서 진짜 프로젝트 .env 를 로드해뒀을 수
     # 있다 — subprocess.run 이 그 os.environ 을 그대로 상속하면 load_dotenv 의 "기존 값
     # 덮어쓰지 않음" 기본 동작 때문에 여기 넣은 probe 값이 안 먹힌다. 자식 env 를 명시적으로
-    # 비워서(STOCK_BOT_TOKEN 제거) 격리한다.
-    child_env = {k: v for k, v in os.environ.items() if k != "STOCK_BOT_TOKEN"}
+    # 비워서(해당 키 제거) 격리한다.
+    child_env = {k: v for k, v in os.environ.items() if k != key}
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                        timeout=60, cwd=str(tmp_path), env=child_env)
     assert r.returncode == 0, f"실행 실패: {r.stderr[-500:]}"

@@ -215,8 +215,13 @@ Operational logs contain codes and IDs, not article bodies or credentials.
 
 After separate activation and provider-payload approval, enable
 `WIKI_SOURCE_PIPELINE_ENABLED=1` in the worker environment. The scheduled owner
-is the systemd `stock-report-public-wiki` timer (`scripts/run_public_wiki_rollout.py`);
-run the source worker directly only when that timer is not running:
+is the systemd `stock-report-public-wiki` timer (`scripts/run_public_wiki_rollout.py`).
+The unit file carries only the pipeline switches; the provider settings (`HIVE_API_KEY`,
+`AGENT_CONSOLE_CODEX_MODEL`, `AGENT_CONSOLE_LLM_MODEL`) come from `.env`, which the
+runner scripts load themselves. A run without them shows `hive: disabled` on every call
+in `automatic-attempts/*.json`, and a prompt too long for a command-line argument
+(over 128 KB, which only Hive can take) then fails in 0 seconds on every attempt.
+Run the source worker directly only when that timer is not running:
 
 ```bash
 .venv/bin/python -m reports.wiki_source_pipeline --source-limit 5 --target-limit 20

@@ -9,6 +9,9 @@ import os
 import re
 import shutil
 
+from dotenv import load_dotenv
+load_dotenv()   # provider model names and keys — see run_public_wiki_rollout
+
 import safe_io
 from agent_console import agent, shared_memory, wiki
 from reports import raw_archive, source_collector, wiki_source_pipeline as pipeline, wiki_source_revision

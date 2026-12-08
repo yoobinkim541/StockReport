@@ -6,6 +6,9 @@ from datetime import datetime, timezone
 import json
 import uuid
 
+from dotenv import load_dotenv
+load_dotenv()   # provider model names and keys — see run_public_wiki_rollout
+
 from agent_console import agent, shared_memory, wiki
 from reports import raw_archive, wiki_public_budget as quota
 from reports import wiki_topic_pilot_state as pilot

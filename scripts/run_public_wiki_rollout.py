@@ -13,6 +13,12 @@ import tempfile
 import time
 from pathlib import Path
 
+from dotenv import load_dotenv
+# The unit sets only its own switches; the Codex/Hermes model names and HIVE_API_KEY live in .env. Without them Hive
+# is off, Codex starts on a model the account lacks, and Hermes answers alone on its default model. The import of
+# the retired distillation module used to load it; from its removal on 2026-12-03 to 12-08 no call reached Hive.
+load_dotenv()
+
 import safe_io
 from agent_console import shared_memory
 from lib import llm_cli
