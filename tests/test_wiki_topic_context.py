@@ -77,6 +77,26 @@ def test_rank_cap_dedup_current_and_read_only(store):
     assert select(store) == result
 
 
+def test_only_the_candidates_a_selection_needs_are_verified(store, monkeypatch):
+    _, _, add = store
+    broken = add("a", terms=["Hormuz", "energy"])   # ranks first, but its archived original is gone
+    Path(broken["raw_ref"]).unlink()
+    for name in "bcdefg":
+        add(name)
+    for name in "xyz":
+        add(name, terms=["semiconductor"])
+    module, verified = api(), []
+    original = module._verified_source
+    monkeypatch.setattr(module, "_verified_source",
+                        lambda journal, revision_id, now: (verified.append(revision_id), original(journal, revision_id, now))[1])
+    result = select(store)
+    assert [note["page_id"] for note in result["notes"]] == ["b", "c", "d", "e"]
+    # One archive read for the broken note and one for each note taken; none for the rest.
+    assert len(verified) == 5
+    assert {item["page_id"]: item["reason"] for item in result["omitted"]} == {
+        "a": "unverified", "f": "note_limit", "g": "note_limit", "x": "unrelated", "y": "unrelated", "z": "unrelated"}
+
+
 def test_whole_notes_and_serialized_budgets(store):
     _, _, add = store
     add("a", text="X" * 12000 + "END")

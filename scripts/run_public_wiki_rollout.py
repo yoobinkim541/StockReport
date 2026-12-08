@@ -409,10 +409,13 @@ def validate_topic_prompt(data, *, journal, reserved_revision_id, now,
             context['dependencies'].append(dependency)
         revalidate_topic_context(context, journal=journal, records=rows, now=now)
         targets = []
+        # One scan of the operation receipts serves every topic; a scan per topic cost 35 s each (2026-12-08).
+        allowed = (public_target_ids(journal, public_revisions(journal), records=rows)
+                   if data['editable_topics'] else set())
         for target in data['editable_topics']:
             validate_public_targets([{'page_id': target['page_id'],
                                       'revision_hash': target['revision_hash']}],
-                                    journal, public_revisions(journal))
+                                    journal, records=rows, allowed=allowed)
             targets.append(wiki.semantic_snapshot(target['page_id'], records=rows))
         current, _, mapping, _, _, _, _ = _evidence(compiled, source, context, targets)
         expected = {'compiled': current, 'source_map': mapping, 'surface': 'market',

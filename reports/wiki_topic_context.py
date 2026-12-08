@@ -111,16 +111,34 @@ def _verified_source(journal: Journal, revision_id: str, now: datetime) -> tuple
     return verified, journal.load_compilation(receipt), receipt
 
 
+def _note_terms(compiled: dict) -> list[str]:
+    aliases = compiled.get("verified_aliases", [])
+    if not isinstance(aliases, list):
+        raise ValueError("context_fields_invalid")
+    return list(dict.fromkeys([*_strings(compiled["terms"]),
+                               *[alias for alias in aliases if type(alias) is str and alias.strip()]]))
+
+
+def _revision_terms(journal: Journal, revision_id: str) -> set[str]:
+    """Terms a note of this revision would carry, read from the compilation `_note` reads. Verifies nothing."""
+    receipt = journal.load_source(revision_id)
+    if not receipt or receipt["compile_state"] != "compiled":
+        raise ValueError("context_source_unavailable")
+    return _terms(_note_terms(journal.load_compilation(receipt)))
+
+
 def _note(page_id: str, revision_id: str, *, journal: Journal, records: list[dict],
           now: datetime, surface: str) -> tuple[TopicNote, TopicDependency]:
-    source, compiled, receipt = _verified_source(journal, revision_id, now)
-    if page_id not in public_target_ids(journal, {revision_id}, records=records):
-        raise ValueError("context_page_changed")
+    # The page check reads only the supplied rows, so it runs first: two of three candidates are integration
+    # targets, not source notes, and used to pay for the archive read and the receipt scan before failing here.
     snapshot = wiki.semantic_snapshot(page_id, records=records)
     page = snapshot["page"]
     if (page["surface"] != surface or page["status"] == "archived"
             or page.get("parent_page_id") or "compiled_source" not in page["tags"]):
         raise ValueError("context_page_unavailable")
+    source, compiled, receipt = _verified_source(journal, revision_id, now)
+    if page_id not in public_target_ids(journal, {revision_id}, records=records):
+        raise ValueError("context_page_changed")
     claims = []
     for claim in compiled["claims"]:
         if not isinstance(claim, dict) or claim.get("source_revision_id") != revision_id:
@@ -144,11 +162,7 @@ def _note(page_id: str, revision_id: str, *, journal: Journal, records: list[dic
             other not in ids or other == claim["claim_id"]
             for claim in claims for other in claim["competing_claim_ids"]):
         raise ValueError("context_claim_invalid")
-    aliases = compiled.get("verified_aliases", [])
-    if not isinstance(aliases, list):
-        raise ValueError("context_fields_invalid")
-    terms = _strings(compiled["terms"])
-    terms = list(dict.fromkeys([*terms, *[alias for alias in aliases if type(alias) is str and alias.strip()]]))
+    terms = _note_terms(compiled)
     note: TopicNote = {"page_id": page_id, "revision_id": revision_id,
         "title": _text(compiled.get("title") or page["title"]), "claims": claims,
         "terms": terms, "limitations": _strings(compiled["limitations"]),
@@ -161,6 +175,14 @@ def _note(page_id: str, revision_id: str, *, journal: Journal, records: list[dic
 
 def select_topic_context(compiled: dict, *, journal: Journal, records: list[dict],
                          now: datetime, surface: str) -> TopicContext:
+    """Up to four verified source notes that share terms with ``compiled``, most shared terms first.
+
+    Candidates are ranked on the terms in their compilation and verified in that order until four notes are in;
+    the notes chosen are the ones verifying every candidate first would choose. Doing that took 16 to 24 minutes
+    of CPU per source on 2026-12-08 (3,691 candidates of 1,216 revisions, an archive read and a scan of every
+    operation receipt each), and the count grows with every integrated source. An ``omitted`` row of a candidate
+    that was never verified says why it was not needed (``unrelated``, ``note_limit``, ``duplicate_revision``).
+    """
     if not surface or surface == "all":
         raise ValueError("routing_surface_required")
     context: TopicContext = {"notes": [], "dependencies": [], "omitted": []}
@@ -178,36 +200,44 @@ def select_topic_context(compiled: dict, *, journal: Journal, records: list[dict
     ranked = []
     wanted = _terms([*_strings(compiled["terms"]), *[
         alias for alias in compiled.get("verified_aliases", []) if type(alias) is str and alias.strip()]])
+    terms_by_revision: dict[str, set[str] | None] = {}
     for page_id, revision_id in sorted(candidates):
-        reason = "current_revision" if revision_id == compiled["revision_id"] else ""
-        if not reason:
+        if revision_id == compiled["revision_id"]:
+            reason = "current_revision"
+        else:
+            if revision_id not in terms_by_revision:
+                try:
+                    terms_by_revision[revision_id] = _revision_terms(journal, revision_id)
+                except (ValueError, OSError, KeyError, TypeError, UnicodeError):
+                    terms_by_revision[revision_id] = None
+            terms = terms_by_revision[revision_id]
+            if terms and wanted & terms:
+                ranked.append((-len(wanted & terms), page_id, revision_id))
+                continue
+            reason = "unverified" if terms is None else "unrelated"
+        context["omitted"].append({"page_id": page_id, "revision_id": revision_id, "reason": reason})
+    seen = set()
+    for _, page_id, revision_id in sorted(ranked):
+        if revision_id in seen:
+            reason = "duplicate_revision"
+        elif len(context["notes"]) >= 4:
+            reason = "note_limit"
+        else:
             try:
                 note, dependency = _note(page_id, revision_id, journal=journal, records=records,
                                          now=now, surface=surface)
-                overlap = len(wanted & _terms(note["terms"]))
-                if overlap:
-                    ranked.append((-overlap, page_id, revision_id, note, dependency))
-                    continue
-                reason = "unrelated"
             except (ValueError, OSError, KeyError, TypeError, UnicodeError):
                 reason = "unverified"
-        context["omitted"].append({"page_id": page_id, "revision_id": revision_id, "reason": reason})
-    seen = set()
-    for _, page_id, revision_id, note, dependency in sorted(ranked):
-        if revision_id in seen:
-            reason = "duplicate_revision"
-        else:
-            seen.add(revision_id)
-            if len(_encoded(note)) > 12000:
-                reason = "note_budget"
-            elif len(context["notes"]) >= 4:
-                reason = "note_limit"
-            elif len(_encoded([*context["notes"], note])) > 24000:
-                reason = "total_budget"
             else:
-                context["notes"].append(note)
-                context["dependencies"].append(dependency)
-                continue
+                seen.add(revision_id)
+                if len(_encoded(note)) > 12000:
+                    reason = "note_budget"
+                elif len(_encoded([*context["notes"], note])) > 24000:
+                    reason = "total_budget"
+                else:
+                    context["notes"].append(note)
+                    context["dependencies"].append(dependency)
+                    continue
         context["omitted"].append({"page_id": page_id, "revision_id": revision_id, "reason": reason})
     context["omitted"].sort(key=lambda item: (item["page_id"], item.get("revision_id", ""), item["reason"]))
     return context
