@@ -61,7 +61,9 @@
   다시 읽기만 하면 입력 해시가 그대로라 해시만으로는 새 관계를 놓친다 (2026-12-04 운영에서 확인).
   `claim_keys` 가 없는 옛 기록은 claim 이 그대로일 때 실행 첫머리에서 지문을 적고(`stamp_claim_keys`), 이미 바뀐
   기록은 페이지 전체를 한 번 다시 읽는다. 검토 호출이 실패하면 그 페이지는 대기로 남고 관계는 `unreviewed` 로
-  그래프에 들어간다.
+  그래프에 들어간다. 호출은 됐는데 검토자가 판정을 빠뜨린 관계(`review.unanswered`)가 있으면 그 페이지를 다음
+  실행에 한 번 더 묻고 닫는다 (`review.retried`) — 2026-12-08 운영에서 판정이 빠진 채 닫힌 관계 76건이 미검토로
+  남아 있었고, 따로 물으면 판정이 왔다. 개체가 사전에서 빠져 물을 수 없는 관계만 남은 페이지는 호출 없이 닫는다.
 - `ontology.md` 와 화면은 발행자별 claim 비중과 검토 결과(유지·견해로 낮춤·기각·검토자 추가와 그 되검토·미검토)를
   맨 위에 보여 준다. 검토가 끝난 페이지를 어느 제공자가 추출·검토·되검토했는지도 같이 적는다 (`stats.models`).
 - 인사이트 프롬프트는 claim 마다 발행자를 붙이고, 한 발행자의 claim 만 인용한 판단은 그렇게 밝히게 한다.
@@ -160,7 +162,8 @@ uv run python -m reports.wiki_ontology_insights --apply    # 추출·반대 검�
 
 호출 상한은 `--extract-calls` / `WIKI_ONTOLOGY_EXTRACT_CALLS` (기본 6 — 추출 대기가 밀리면 대기 묶음의 1/4 까지 늘리되
 `WIKI_ONTOLOGY_MAX_CALLS` 기본 24 를 넘지 않는다, 2026-12-04 18→24), `--review-calls` / `WIKI_ONTOLOGY_REVIEW_CALLS`
-(기본 6, 반대 검토와 되검토에 각각 적용, 추출 상한이 더 크면 그만큼), `--insights` / `WIKI_INSIGHT_MAX_PER_RUN` (기본 3). 검토자 제공자 순서는 `WIKI_ONTOLOGY_REVIEW_PROVIDERS`
+(기본 6, 반대 검토와 되검토에 각각 적용. 따로 정하지 않으면 추출 뒤의 검토 대기 묶음 수만큼, `WIKI_ONTOLOGY_MAX_CALLS` 까지 —
+추출 호출 수에 맞췄을 때는 추출이 줄면서 대기가 남아 12-04 추출분이 나흘째 밀렸다), `--insights` / `WIKI_INSIGHT_MAX_PER_RUN` (기본 3). 검토자 제공자 순서는 `WIKI_ONTOLOGY_REVIEW_PROVIDERS`
 (기본: `WIKI_STRUCTURED_PROVIDERS` 를 한 칸 돌린 순서 — 운영 순서 `codex,hive,hermes` 에서는 Codex 가 추출하면 Hive 가 먼저 검토하고, 응답이 없으면 Hermes 로 넘어간다). 되검토는 추출과 같은 순서로 부른다. 이 잡은 `.env` 를 직접 읽는다 — 읽지 않으면 Codex 가 계정에서 못 쓰는 기본 모델로 떠서 Hermes 혼자 세 역할을 다 한다 (2026-11-16 운영에서 확인). 크론은 6시간마다 (`deploy/crontab.stock-report`, 잠금 `/tmp/wiki_ontology.lock`, 로그 `/tmp/wiki_ontology.log`).
 LLM 은 `lib.llm_cli.structured_chat` (`WIKI_STRUCTURED_PROVIDERS` 순서, 운영은 Codex → Hive → Hermes) 를 쓴다. 관계 추출 프롬프트는 claim 45건·10,000자
 묶음이라 Codex 응답이 60초를 넘긴다 (운영 실측: 13건 51초, 44건 78초, 45건 82초 — 호출당 고정 비용이 50초 남짓이라 묶음을 키웠다).

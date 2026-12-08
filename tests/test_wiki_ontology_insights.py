@@ -425,11 +425,66 @@ def test_rereading_a_claim_reopens_review_though_the_page_did_not_change():
     record = extractions["pages"]["src-1"]
     assert record["input_hash"] == wo.page_input_hash(page)
     assert [[p["id"] for p in waiting] for _, waiting in job.review_batches(SOURCES, extractions)] == [["src-1"]]
-    # 검토 기록이 남은 채 다시 추출된 페이지도 판정 없는 관계를 다시 묻고, 그 뒤 검토가 있으면 닫는다.
-    record["review"] = {"input_hash": record["input_hash"], "reviewed_at": "2026-11-01T00:00:00+00:00", "reviewer": "hive"}
+    # 다시 묻고 닫은 검토 기록이 남아 있어도, 그 뒤에 다시 추출됐으면 판정 없는 관계를 묻는다.
+    record["review"] = {"input_hash": record["input_hash"], "reviewed_at": "2026-11-01T00:00:00+00:00", "reviewer": "hive",
+                        "retried": True}
     assert wo.needs_review(record, page)
-    record["review"]["reviewed_at"] = "2099-01-01T00:00:00+00:00"
-    assert not wo.needs_review(record, page)
+
+
+def test_relation_the_reviewer_skipped_is_asked_once_more_and_then_left_unreviewed():
+    def reviewer(answers: list[bool]):
+        def reply(prompt: str, barred: frozenset) -> tuple[str, str]:
+            return (_review_reply(prompt) if answers.pop(0) else json.dumps({"reviews": [], "missed": []})), "hermes"
+        return reply
+
+    # 두 번 다 판정이 빠지면 미검토로 닫는다 — 실행마다 되묻지 않는다.
+    extractions = _extracted(SOURCES)
+    record = extractions["pages"]["src-1"]
+    first = job.review_relations(SOURCES, extractions, llm_fn=reviewer([False]), max_calls=4)
+    assert (first["calls"], first["unanswered"]) == (1, 1) and "retried" not in record["review"]
+    assert wo.compile_ontology(SOURCES, extractions, generated_at="2026-12-08T00:00:00+00:00")["stats"]["review"] == {
+        "pages_pending": 1, "unreviewed": 1}
+    second = job.review_relations(SOURCES, extractions, llm_fn=reviewer([False]), max_calls=4)
+    assert (second["calls"], second["unanswered"]) == (1, 1) and record["review"]["retried"] is True
+    assert job.review_batches(SOURCES, extractions) == [] and "review" not in record["relations"][0]
+
+    # 다시 물었을 때 판정이 오면 받는다.
+    extractions = _extracted(SOURCES)
+    job.review_relations(SOURCES, extractions, llm_fn=reviewer([False]), max_calls=4)
+    job.review_relations(SOURCES, extractions, llm_fn=reviewer([True]), max_calls=4)
+    record = extractions["pages"]["src-1"]
+    assert record["relations"][0]["review"]["verdict"] == "keep" and job.review_batches(SOURCES, extractions) == []
+
+    # 개체가 사전에서 빠져 물을 수 없는 관계만 남았으면 호출 없이 닫는다.
+    record["relations"].append({**{k: v for k, v in record["relations"][0].items() if k != "review"}, "to": "asset:없는자산"})
+    del record["review"]["retried"]
+    assert len(job.review_batches(SOURCES, extractions)) == 1
+    assert job.review_relations(SOURCES, extractions, llm_fn=reviewer([]), max_calls=4)["calls"] == 0
+    assert job.review_batches(SOURCES, extractions) == []
+
+
+def test_run_reviews_the_whole_waiting_backlog_up_to_the_call_cap(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    from agent_console import wiki
+
+    for index in range(1, 9):
+        wiki.upsert_page(_source_page(index, ["이란 긴장으로 유가가 3% 올랐다."]))
+    monkeypatch.setattr(job, "MAX_CLAIMS_PER_CALL", 1)  # 페이지마다 호출 하나
+    monkeypatch.setattr(job, "_held_tickers", lambda: set())
+    monkeypatch.setenv("WIKI_ONTOLOGY_MAX_CALLS", "7")
+    pages = wiki._all_wiki_pages()
+    extractions = {"pages": {}}
+    job.extract_relations(pages, extractions, llm_fn=lambda prompt: (_extraction_reply(prompt), "codex"), max_calls=8)
+    wo.save_extractions(extractions, None)
+
+    def llm(prompt: str) -> str:
+        return _review_reply(prompt) if "opposing reviewer" in prompt else json.dumps({"action": "skip", "skip_reason": "test"})
+
+    # 추출할 것이 없어도(기본 6회) 검토 대기 8묶음을 상한 7 까지 비우고, 남은 하나는 다음 실행이 받는다.
+    report = job.run(apply=True, insight_limit=0, llm_fn=llm)
+    assert (report["extraction"]["calls"], report["pending_review_calls"], report["review_calls"]) == (0, 8, 7)
+    assert report["review"]["pages"] == 7
+    assert job.run(apply=True, insight_limit=0, llm_fn=llm)["review"]["pages"] == 1
 
 
 def test_reviewer_proposed_opposite_relation_makes_the_pair_contested():

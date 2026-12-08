@@ -361,17 +361,27 @@ def review_relations(pages: list[dict], extractions: dict, *, llm_fn: ReviewFn, 
     ``cross_llm_fn`` 이 있으면 검토자가 더한 관계를 그 함수(추출 쪽 모델)로 다시 ``max_calls`` 번까지 되검토한다.
     어느 쪽 모델의 제안이든 반대편 판정을 거쳐야 그래프에 확정으로 남는다. 제안한 제공자가 답한 판정은 받지 않고
     (``refused_same_model``) 그 페이지를 대기로 남긴다 — 다른 모델이 답할 수 있을 때 다시 묻는다.
+    검토자가 판정을 빠뜨린 관계(``unanswered``)가 있는 페이지는 다음 실행에 한 번 더 묻고 닫는다 (``review.retried``).
     """
     lexicon = wiki_ontology.seed_lexicon(wiki_ontology.learned_entities(extractions))
     records = extractions.get("pages") or {}
     summary = {"calls": 0, "failed_calls": 0, "pages": 0, "relations": 0, "keep": 0, "view": 0, "reject": 0,
-               "unreviewed": 0, "added": 0, "refused_same_model": 0, "reviewers": {}, "rejected": {}}
+               "unreviewed": 0, "unanswered": 0, "added": 0, "refused_same_model": 0, "reviewers": {}, "rejected": {}}
     failures = 0
-    for shown, waiting in review_batches(pages, extractions)[:max(0, max_calls)]:
+    for shown, waiting in review_batches(pages, extractions):
+        if summary["calls"] >= max_calls:
+            break
+        waiting_ids = [str(page["id"]) for page in waiting]
+        # 검토 기록이 살아 있는데 대기에 오른 페이지는 판정이 빠진 관계를 다시 묻는 차례다.
+        retried = {page_id for page_id in waiting_ids if not wiki_ontology.review_stale(records[page_id])}
         proposals = [relation for page in waiting for relation in records[str(page["id"])].get("relations") or []
                      if relation.get("origin") != "reviewer" and "review" not in relation]
         prompt, keymap, relmap = wiki_ontology.build_review_request(shown, proposals, lexicon)
         barred = _barred(records[str(page["id"])].get("extractor") for page in waiting)
+        if not relmap and len(retried) == len(waiting_ids):
+            for page_id in waiting_ids:  # 물을 수 있는 관계가 없다 (개체가 사전에서 빠졌다) — 호출 없이 닫는다
+                records[page_id]["review"]["retried"] = True
+            continue
         summary["calls"] += 1
         payload, provider = _reply(llm_fn(prompt, barred))
         if provider in barred:
@@ -388,6 +398,7 @@ def review_relations(pages: list[dict], extractions: dict, *, llm_fn: ReviewFn, 
         for code, count in {**result["rejected"], **result["missed"]["rejected"]}.items():
             summary["rejected"][code] = summary["rejected"].get(code, 0) + count
         reviewed = {id(relation): result["reviews"].get(key) for key, relation in relmap.items()}
+        summary["unanswered"] += sum(1 for review in reviewed.values() if not review)
         for relation in proposals:
             review = reviewed.get(id(relation))
             if review:
@@ -395,10 +406,11 @@ def review_relations(pages: list[dict], extractions: dict, *, llm_fn: ReviewFn, 
             else:
                 relation.pop("review", None)
             summary[review["verdict"] if review else "unreviewed"] += 1
-        waiting_ids = [str(page["id"]) for page in waiting]
         for page_id in waiting_ids:
             record = records[page_id]
-            record["review"] = {"input_hash": record["input_hash"], "reviewed_at": _now(), "reviewer": provider}
+            record["review"] = {**(record["review"] if page_id in retried else {}), "input_hash": record["input_hash"],
+                                "reviewed_at": _now(), "reviewer": provider,
+                                **({"retried": True} if page_id in retried else {})}
         entities = {entity["id"]: entity for entity in result["missed"]["entities"]}
         for entity in entities.values():
             lexicon.add(entity)
@@ -414,6 +426,7 @@ def review_relations(pages: list[dict], extractions: dict, *, llm_fn: ReviewFn, 
             home = relation["evidence"][0]["page_id"]
             record = records[home if home in waiting_ids else waiting_ids[0]]
             record["relations"].append({**relation, "origin": "reviewer"})
+            record["review"].pop("cross", None)  # 다시 물을 때 더해진 관계도 되검토를 받는다
             for side in ("from", "to"):
                 entity = entities.get(relation[side])
                 if entity and entity not in record["entities"]:
@@ -839,6 +852,16 @@ def _adaptive_calls(pending_calls: int) -> int:
     return min(cap, max(base, -(-pending_calls // 4)))
 
 
+def _review_budget(waiting_calls: int) -> int:
+    """검토 대기는 상한 안에서 그 실행에 다 비운다.
+
+    추출 호출 수에 맞추면 추출이 줄 때 대기가 남고, 최근 추출부터 검토하므로 오래된 페이지가 계속 밀린다
+    (2026-12-08 운영: 12-04 에 추출한 관계가 나흘째 대기).
+    """
+    base = _int_env("WIKI_ONTOLOGY_REVIEW_CALLS", 6)
+    return min(max(base, _int_env("WIKI_ONTOLOGY_MAX_CALLS", 24)), max(base, waiting_calls))
+
+
 def run(*, apply: bool = False, extract_calls: int | None = None, review_calls: int | None = None,
         insight_limit: int | None = None, llm_fn: LlmFn | None = None, review_llm_fn: ReviewFn | None = None,
         root: Path | None = None) -> dict:
@@ -858,14 +881,14 @@ def run(*, apply: bool = False, extract_calls: int | None = None, review_calls: 
     pending_calls = len(batches(pending))
     auto = extract_calls is None
     extract_calls = _adaptive_calls(pending_calls) if auto else extract_calls
+    waiting_reviews = len(review_batches(pages, extractions))
+    auto_review = review_calls is None and auto and os.getenv("WIKI_ONTOLOGY_REVIEW_CALLS") is None
     if review_calls is None:
-        review_calls = _int_env("WIKI_ONTOLOGY_REVIEW_CALLS", 6)
-        if auto and os.getenv("WIKI_ONTOLOGY_REVIEW_CALLS") is None:
-            review_calls = max(review_calls, extract_calls)  # 새로 추출한 페이지가 곧 검토 대기가 된다
+        review_calls = _review_budget(waiting_reviews) if auto_review else _int_env("WIKI_ONTOLOGY_REVIEW_CALLS", 6)
     report: dict = {"apply": apply, "generated_at": _now(), "pending_pages": len(pending),
                     "pending_claims": sum(len(wiki_ontology.page_claims(page)) for page in pending),
                     "pending_calls": pending_calls, "extract_calls": extract_calls, "review_calls": review_calls,
-                    "pending_review_calls": len(review_batches(pages, extractions)),
+                    "pending_review_calls": waiting_reviews,
                     "pending_cross_review_calls": len(review_batches(pages, extractions, cross=True))}
 
     def save(data: dict) -> None:
@@ -876,6 +899,8 @@ def run(*, apply: bool = False, extract_calls: int | None = None, review_calls: 
         report["stamped"] = stamp_claim_keys(pages, extractions)
         report["out_of_domain"] = drop_out_of_domain(pages, extractions)
         report["extraction"] = extract_relations(pages, extractions, llm_fn=llm_fn, max_calls=extract_calls, save=save)
+        if auto_review:  # 방금 추출한 페이지가 검토 대기에 더해졌다
+            review_calls = report["review_calls"] = _review_budget(len(review_batches(pages, extractions)))
         report["review"] = review_relations(pages, extractions, llm_fn=review_llm_fn, max_calls=review_calls,
                                             cross_llm_fn=cross_llm_fn, save=save)
         wiki_ontology.save_extractions(extractions, root)

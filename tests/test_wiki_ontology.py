@@ -196,7 +196,7 @@ def test_compile_applies_review_verdicts_by_rule():
         _relation("regulates", "institution:fed", "sector:banks", "p1", "b"),
         _relation("negative_for", "region:iran", "institution:fed", "p1", "d", origin="reviewer"),
     ])
-    record["review"] = {"input_hash": record["input_hash"]}
+    record["review"] = {"input_hash": record["input_hash"], "retried": True}  # 판정이 빠진 관계를 다시 묻고 닫은 기록
 
     ontology = wo.compile_ontology([page], {"pages": {"p1": record}}, generated_at="2026-11-15T00:00:00+00:00",
                                    lexicon=lexicon, source_providers={"r1": "telegram:kwusa"})

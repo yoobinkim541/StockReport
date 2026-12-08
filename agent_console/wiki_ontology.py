@@ -526,13 +526,14 @@ def build_review_request(pages: list[dict], relations: list[dict], lexicon: Lexi
     for relation in relations:
         keys = [key_of[pair] for item in relation.get("evidence") or []
                 if (pair := (item.get("page_id"), item.get("claim_id"))) in key_of]
-        if not keys or relation.get("from") not in lexicon.entities or relation.get("to") not in lexicon.entities:
+        ends = resolve_relation(relation, lexicon)  # 그래프와 같은 규칙 — 합쳐진 개체는 정식 id 로 묻는다
+        if not keys or ends is None:
             continue
         relation_key = f"r{len(relmap) + 1}"
         relmap[relation_key] = relation
-        for side in ("from", "to"):
-            known[relation[side]] = lexicon.entities[relation[side]]
-        rows.append(f"- {relation_key}: {relation['type']} | {relation['from']} → {relation['to']} | cites {', '.join(keys)}")
+        for entity_id in ends:
+            known[entity_id] = lexicon.entities[entity_id]
+        rows.append(f"- {relation_key}: {relation['type']} | {ends[0]} → {ends[1]} | cites {', '.join(keys)}")
     reason_rows = "\n".join(f"- {name}: {label}" for name, label in REVIEW_REASONS.items())
     missed_rule = """- "missed": relations the claims state that the proposer omitted — first of all the ones that run against the
   proposed relations (the losing side of a positive_for, a stated risk, a competing party). Same grounding as the
@@ -622,7 +623,8 @@ def validate_review(payload: object, relmap: dict[str, dict], keymap: dict[str, 
         }
     missed = validate_extraction({"entities": payload.get("entities"), "relations": payload.get("missed") or []},
                                  keymap, lexicon)
-    proposed = {(relation["type"], relation["from"], relation["to"]) for relation in relmap.values()}
+    proposed = {(relation["type"], *ends) for relation in relmap.values()
+                if (ends := resolve_relation(relation, lexicon))}
     missed["relations"] = [relation for relation in missed["relations"]
                            if (relation["type"], relation["from"], relation["to"]) not in proposed]
     used = {relation[side] for relation in missed["relations"] for side in ("from", "to")}
@@ -720,16 +722,23 @@ def _unreviewed(record: dict, *, reviewer: bool) -> bool:
                for relation in record.get("relations") or [])
 
 
+def review_stale(record: dict) -> bool:
+    """검토 기록이 지금 추출을 덮지 못한다 — 입력이 바뀌었거나 검토 뒤에 다시 추출했다(``extracted_at`` > ``reviewed_at``).
+
+    claim 을 다시 읽기만 하면 입력 해시가 그대로라 해시만으로는 새 관계를 놓친다.
+    """
+    review = record.get("review") or {}
+    return (review.get("input_hash") != record.get("input_hash")
+            or str(review.get("reviewed_at") or "") < str(record.get("extracted_at") or ""))
+
+
 def needs_review(record: dict, page: dict) -> bool:
     """추출은 끝났는데 반대 검토를 아직 받지 않은 추출 모델 제안이 있는 페이지.
 
-    검토 뒤에 다시 추출했으면(``extracted_at`` > ``reviewed_at``) 판정 없는 관계를 다시 묻는다. claim 을 다시 읽기만
-    하면 입력 해시가 그대로라 해시만으로는 새 관계를 놓친다. 판정이 무효였던 옛 관계도 이때 한 번 더 묻는다.
+    검토를 받고도 판정이 빠진 관계가 남으면 한 번 더 묻고(``review.retried``) 거기서 멈춘다.
     """
-    review = record.get("review") or {}
-    stale = (review.get("input_hash") != record.get("input_hash")
-             or str(review.get("reviewed_at") or "") < str(record.get("extracted_at") or ""))
-    return stale and _unreviewed(record, reviewer=False) and is_extracted(record, page)
+    return ((review_stale(record) or not (record.get("review") or {}).get("retried"))
+            and _unreviewed(record, reviewer=False) and is_extracted(record, page))
 
 
 def needs_cross_review(record: dict, page: dict) -> bool:
@@ -765,14 +774,14 @@ def compile_ontology(pages: Iterable[dict], extractions: dict | None = None, *, 
         record = (extractions.get("pages") or {}).get(page_id) or {}
         extracted = is_extracted(record, page)
         extracted_pages += extracted
-        if extracted and (record.get("review") or {}).get("input_hash") == record["input_hash"]:
+        if needs_review(record, page):
+            review_stats["pages_pending"] += 1
+        elif extracted and (record.get("review") or {}).get("input_hash") == record["input_hash"]:
             review_stats["pages_reviewed"] += 1
             models["extractor"][record.get("extractor") or UNKNOWN_MODEL] += 1
             models["reviewer"][record["review"].get("reviewer") or UNKNOWN_MODEL] += 1
             if "cross" in record["review"]:
                 models["cross"][record["review"]["cross"].get("reviewer") or UNKNOWN_MODEL] += 1
-        elif needs_review(record, page):
-            review_stats["pages_pending"] += 1
         if needs_cross_review(record, page):
             review_stats["pages_cross_pending"] += 1
         for claim in page_claims(page):
