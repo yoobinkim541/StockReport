@@ -95,3 +95,24 @@ def test_compiled_split_roundtrip_retains_claims_and_provenance_in_markdown(monk
     assert exported["integrations"] == snapshot["source_knowledge"]["integrations"]
     assert all(ref in markdown for ref in refs)
     wiki._CACHE.clear()
+
+
+def test_fingerprint_is_the_snapshot_hash_and_leaves_archived_children_out():
+    parent = {"id": "p", "title": "Topic", "body": "parent", "tags": ["wiki", "split_into:c1", "split_into:c2"]}
+    first = {"id": "c1", "title": "Topic [1]", "body": "one", "tags": ["wiki", "split_from:p"], "parent_page_id": "p"}
+    second = {"id": "c2", "title": "Topic [2]", "body": "two", "parent_page_id": "p",
+              "tags": ["wiki", "split_from:p", "status:archived"]}
+    rows = [parent, first, second]
+    fingerprint = wiki._source_fingerprint("p", rows)
+    assert fingerprint == wiki.semantic_snapshot("p", records=rows)["revision_hash"]
+    assert fingerprint == wiki._source_fingerprint("p", [parent, first])
+    assert fingerprint != wiki._source_fingerprint("p", [parent, first, {**second, "tags": ["wiki", "split_from:p"]}])
+
+
+def test_fingerprint_archive_check_agrees_with_the_page_view():
+    # The fingerprint reads the status from the tags alone; the page view also weighs the source refs.
+    for tags in (["status:archived"], ["archived"], [" Status:ARCHIVED "], ["status:reviewed"], ["status:stable"],
+                 ["status:draft", "status:archived"], ["status:bogus"], []):
+        for artifacts in ([], ["https://example.org/evidence"], ["conversation:1"]):
+            record = {"id": "p", "title": "Topic", "body": "b", "tags": ["wiki", *tags], "artifacts": artifacts}
+            assert wiki._is_archived(record) == (wiki._record_to_page(record)["status"] == "archived"), (tags, artifacts)

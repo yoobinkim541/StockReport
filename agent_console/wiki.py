@@ -1226,15 +1226,22 @@ def get_page(page_id: str) -> dict | None:
     return None
 
 
-def semantic_snapshot(page_id: str, *, records: list[dict] | None = None) -> dict:
-    """Project complete knowledge and split children without usage-derived fields."""
-    rows = shared_memory.inspect_records() if records is None else records
+def _is_archived(record: dict) -> bool:
+    """Whether `_record_to_page` reports the record archived. Source refs only ever demote reviewed and stable."""
+    return _status_from_tags(_dedupe_tags(record.get("tags") or [])) == "archived"
+
+
+def _semantic_rows(page_id: str, rows: list[dict]) -> tuple[dict, list[dict], str]:
+    """A live wiki page's record, its live split children in reading order, and the hash of their knowledge.
+
+    Fingerprint checks need only this. Building the page views as well made one scan of the public operation
+    receipts cost 35 s on 2026-12-08, most of it resolving artifact paths and copying source knowledge.
+    """
     matches = [row for row in rows if row.get("id") == page_id]
     if len(matches) != 1:
         raise ValueError("target_unavailable")
     parent = matches[0]
-    page = _record_to_page(parent)
-    if WIKI_TAG not in (parent.get("tags") or []) or page["status"] == "archived":
+    if WIKI_TAG not in (parent.get("tags") or []) or _is_archived(parent):
         raise ValueError("target_unavailable")
     explicit = [str(tag).split(":", 1)[1] for tag in parent.get("tags") or []
                 if str(tag).startswith("split_into:")]
@@ -1242,7 +1249,7 @@ def semantic_snapshot(page_id: str, *, records: list[dict] | None = None) -> dic
                 and (row.get("parent_page_id") == page_id
                      or f"split_from:{page_id}" in (row.get("tags") or [])
                      or row.get("id") in explicit)
-                and _record_to_page(row)["status"] != "archived"]
+                and not _is_archived(row)]
     if len({row["id"] for row in children}) != len(children):
         raise ValueError("target_duplicate_child")
 
@@ -1256,9 +1263,17 @@ def semantic_snapshot(page_id: str, *, records: list[dict] | None = None) -> dic
                        "parent_page_id", "decisions", "openQuestions", "messages", "evidence_ids",
                        "conflicting_evidence_ids", "source_knowledge", "confidence", "source",
                        "report_citation", "staleness_policy", "answer_hints", "merge_history", "merged_into")
-    projections = [{key: deepcopy(row.get(key)) for key in semantic_fields} for row in [parent, *children]]
+    projections = [{key: row.get(key) for key in semantic_fields} for row in [parent, *children]]
     revision_hash = hashlib.sha256(json.dumps(projections, ensure_ascii=False, sort_keys=True,
         separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    return parent, children, revision_hash
+
+
+def semantic_snapshot(page_id: str, *, records: list[dict] | None = None) -> dict:
+    """Project complete knowledge and split children without usage-derived fields."""
+    rows = shared_memory.inspect_records() if records is None else records
+    parent, children, revision_hash = _semantic_rows(page_id, rows)
+    page = _record_to_page(parent)
     page["body"] = str(parent.get("body") or "")
     child_pages = []
     for row in children:
@@ -1293,8 +1308,8 @@ def _source_fingerprint(page_id: str, records: list[dict]) -> str | None:
     if len(matches) != 1:
         raise ValueError("store_corrupt")
     row = matches[0]
-    if _is_wiki_record(row) and _record_to_page(row)["status"] != "archived":
-        return semantic_snapshot(page_id, records=records)["revision_hash"]
+    if _is_wiki_record(row) and not _is_archived(row):
+        return _semantic_rows(page_id, records)[2]
     metadata = {key: value for key, value in row.items()
                 if key not in {"updatedAt", "createdAt", "useCount", "lastUsedAt", "lastQuery", "feedback", "backlinks"}}
     return hashlib.sha256(json.dumps(metadata, ensure_ascii=False, sort_keys=True,
