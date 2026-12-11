@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+from html import escape
 from itertools import combinations
 import math
 import re
@@ -1137,6 +1138,14 @@ def _cached_graph_model(
     )
 
 
+@st.cache_resource(ttl=600, max_entries=4, show_spinner=False)
+def _cached_network_html(
+    _model: dict[str, Any], fingerprint: tuple[int, str], *, query: str, surface: str, status: str, depth: int
+) -> str:
+    """선택 없는 전체 그래프 문서. 키는 그 모델을 정하는 값들이고 ``_model`` 은 캐시 미스일 때만 읽는다."""
+    return build_obsidian_network_html(_model)
+
+
 def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") -> str:
     import json
     nodes = model.get("nodes") or []
@@ -1190,30 +1199,38 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
 <div class="hint">노드를 드래그해 옮길 수 있습니다. 화면 밖으로는 나가지 않습니다.</div>
 <div id="network"></div>
 <script type="text/javascript">
-  const SELECTED = {script_json(selected_id)};
+  const INITIAL_SELECTED = {script_json(selected_id)};
+  // 선택은 바깥 화면의 표식에서 읽는다. 문서 자체가 선택과 무관해야 선택이 바뀌어도 그래프를 다시 배치하지 않는다.
+  function selectedInPage() {{
+    try {{
+      const marker = window.parent.document.querySelector("[data-wiki-mesh-selected]");
+      if (marker) return marker.getAttribute("data-wiki-mesh-selected") || "";
+    }} catch (e) {{}}
+    return INITIAL_SELECTED;
+  }}
+  let shown = selectedInPage();
+  const selectionStyle = (n, selected) => ({{
+    color: {{
+      background: n.c,
+      border: selected ? "#ffffff" : "rgba(255,255,255,0.45)",
+      highlight: {{background: "#f59e0b", border: "#ffffff"}}
+    }},
+    size: 14 + Math.min(22, n.d * 1.6) + (selected ? 10 : 0),
+    borderWidth: selected ? 3.0 : 1.4
+  }});
   const NODES = {script_json(compact_nodes)};
   const EDGES = {script_json(compact_edges)};
   const endpoint = (ref) => (typeof ref === "number" ? NODES[ref].id : ref);
-  const nodes = new vis.DataSet(NODES.map((n) => {{
-    const selected = n.id === SELECTED;
-    return {{
-      id: n.id,
-      label: n.l === undefined ? n.t : n.l,
-      title: "<div style='font-family:sans-serif;padding:6px;line-height:1.4;'><b>" + n.t + "</b><br>"
-        + "<span style='color:#38bdf8;'>화면: " + n.s + "</span><br>상태: " + n.st + "<br>연결: " + n.d + "개</div>",
-      color: {{
-        background: n.c,
-        border: selected ? "#ffffff" : "rgba(255,255,255,0.45)",
-        highlight: {{background: "#f59e0b", border: "#ffffff"}}
-      }},
-      size: 14 + Math.min(22, n.d * 1.6) + (selected ? 10 : 0),
-      font: {{
-        color: "#f8fafc", size: 12, face: "Pretendard, -apple-system, sans-serif",
-        strokeWidth: 2, strokeColor: "#191f28"
-      }},
-      borderWidth: selected ? 3.0 : 1.4
-    }};
-  }}));
+  const nodes = new vis.DataSet(NODES.map((n) => Object.assign({{
+    id: n.id,
+    label: n.l === undefined ? n.t : n.l,
+    title: "<div style='font-family:sans-serif;padding:6px;line-height:1.4;'><b>" + n.t + "</b><br>"
+      + "<span style='color:#38bdf8;'>화면: " + n.s + "</span><br>상태: " + n.st + "<br>연결: " + n.d + "개</div>",
+    font: {{
+      color: "#f8fafc", size: 12, face: "Pretendard, -apple-system, sans-serif",
+      strokeWidth: 2, strokeColor: "#191f28"
+    }}
+  }}, selectionStyle(n, n.id === shown))));
   const edges = new vis.DataSet(EDGES.map((e) => ({{
     from: endpoint(e[0]),
     to: endpoint(e[1]),
@@ -1307,6 +1324,13 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
   network.on("dragEnd", (params) => {{
     (params.nodes || []).forEach(clampNode);
   }});
+  setInterval(() => {{
+    const next = selectedInPage();
+    if (next === shown) return;
+    const restyle = NODES.filter((n) => n.id === shown || n.id === next);
+    shown = next;
+    nodes.update(restyle.map((n) => Object.assign({{id: n.id}}, selectionStyle(n, n.id === shown))));
+  }}, 300);
 </script>
 </body>
 </html>'''
@@ -1335,7 +1359,7 @@ def render_wiki_mesh(
 
     st.markdown(
         f"""
-        <div class="widget-card-head">
+        <div class="widget-card-head" data-wiki-mesh-selected="{escape(str(selected_page_id or ''), quote=True)}">
           <span>연결된 기억</span>
           <b>지식 그물</b>
         </div>
@@ -1349,12 +1373,16 @@ def render_wiki_mesh(
         st.session_state[f"{key}_fit_token"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     # 드래그 화면은 vis-network 가 브라우저에서 노드를 배치한다. 좌표는 Plotly 화면만 쓴다.
+    # 노드를 전부 싣는 드래그 화면은 선택 없는 모델 하나를 쓰고 선택 표시는 브라우저가 위 표식을 읽어 바꾼다.
+    # 선택마다 문서가 달라지면 iframe 이 새로 만들어져 3,512 노드 재배치로 브라우저가 5.4초 멈췄다(2026-12-11 실측).
     toggle_key = f"{key}_drag_drop_toggle"
     pages_list = list(pages)
+    fingerprint = _corpus_fingerprint(pages_list)
+    selection_free = bool(st.session_state.get(toggle_key, True)) and (max_nodes is None or int(max_nodes) <= 0)
     model = _cached_graph_model(
         pages_list,
-        _corpus_fingerprint(pages_list),
-        selected_page_id=selected_page_id,
+        fingerprint,
+        selected_page_id="" if selection_free else selected_page_id,
         query=query,
         surface=surface,
         status=status,
@@ -1397,7 +1425,12 @@ def render_wiki_mesh(
     )
 
     if interactive_mode:
-        html_content = build_obsidian_network_html(model, selected_id=selected_page_id)
+        if selection_free:
+            html_content = _cached_network_html(
+                model, fingerprint, query=query, surface=surface, status=status, depth=graph_depth
+            )
+        else:
+            html_content = build_obsidian_network_html(model, selected_id=selected_page_id)
         components.html(html_content, height=720, scrolling=False)
         return selected_page_id or (model.get("selected_id") or "")
 
