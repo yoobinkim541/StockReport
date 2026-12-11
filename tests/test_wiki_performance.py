@@ -119,6 +119,41 @@ def test_searched_pages_can_be_modified_without_changing_later_searches(monkeypa
     assert "changed" not in repr(wiki.list_pages(limit=10))
 
 
+def test_search_index_follows_edits_and_reindexes_only_changed_records(monkeypatch):
+    from agent_console import wiki_index
+
+    def row(page_id: str, title: str, body: str, stamp: str = "2026-08-31T00:00:00+00:00") -> dict:
+        return {**_wiki_row(page_id), "title": title, "body": body, "updatedAt": stamp}
+
+    def found(query: str, records: list[dict]) -> list[str]:
+        return sorted(hit["id"] for hit in wiki_index.search_pages(query, records=records, limit=10))
+
+    chips = row("chips", "반도체 수출", "메모리 가격 반등")
+    before = [chips, row("rates", "금리 전망", "국채금리 하락"), row("fx", "환율", "달러 강세")]
+    assert found("하락", before) == ["rates"]
+    assert found("달러", before) == ["fx"]
+
+    rebuilt: list[str] = []
+    build_rows = wiki_index._build_rows
+    monkeypatch.setattr(wiki_index, "_build_rows",
+                        lambda records: (rebuilt.extend(rec["id"] for rec in records), build_rows(records))[1])
+    after = [
+        chips,
+        row("rates", "금리 전망", "원유 공급 차질", "2026-09-01T00:00:00+00:00"),
+        row("oil", "원유 재고", "재고 감소"),
+        row("chips", "반도체 수출", "같은 id 의 두 번째 기록은 파운드리 이야기"),
+    ]
+    queries = ("원유", "하락", "달러", "반도체", "파운드리")
+    incremental = {query: found(query, after) for query in queries}
+
+    assert incremental == {"원유": ["oil", "rates"], "하락": [], "달러": [], "반도체": ["chips", "chips"],
+                           "파운드리": ["chips"]}
+    assert sorted(rebuilt) == ["chips", "oil", "rates"]  # 바뀌지 않은 첫 chips 기록은 다시 만들지 않는다
+
+    assert wiki_index.sync_index(after, force=True) is True
+    assert {query: found(query, after) for query in queries} == incremental
+
+
 def test_cache_drops_snapshots_of_superseded_storage():
     """오래 도는 대시보드에서 저장소가 바뀔 때마다 전체 스냅샷이 하나씩 쌓이면 안 된다."""
     from agent_console import wiki

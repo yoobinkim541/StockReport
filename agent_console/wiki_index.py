@@ -10,6 +10,7 @@ QMD CLI가 AND 매칭 특성·롤아웃 비활성(`AGENT_CONSOLE_QMD_ENABLED=0`)
 """
 from __future__ import annotations
 
+import collections
 import contextlib
 import hashlib
 import math
@@ -24,7 +25,7 @@ from typing import Any
 from . import shared_memory
 
 _DB_FILENAME = "wiki_search.sqlite"
-_SCHEMA_VERSION = "2"
+_SCHEMA_VERSION = "3"
 _SYNC_LOCK = threading.RLock()
 _TOKEN_RE = re.compile(r"[0-9a-zA-Z가-힣]+")
 _HANGUL_RUN_RE = re.compile(r"[가-힣]{3,}")
@@ -138,6 +139,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    # pages_fts 행 하나가 어느 레코드 내용으로 만들어졌는지. 바뀐 레코드의 행만 갈아 끼우는 데 쓴다.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS page_rows "
+        "(fts_rowid INTEGER PRIMARY KEY, page_id TEXT NOT NULL, digest TEXT NOT NULL)"
+    )
 
 
 def _knowledge_text(knowledge: object) -> str:
@@ -189,28 +195,91 @@ def _build_rows(records: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
     return rows_to_insert
 
 
+_ROW_FIELDS = (
+    "tags", "artifacts", "source", "updatedAt", "createdAt", "title", "summary", "body",
+    "source_knowledge", "decisions", "openQuestions",
+)
+_INSERT_ROW_SQL = (
+    "INSERT INTO pages_fts (rowid, page_id, surface, status, updated_at, title, summary, tags, body) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+
+
+def _row_digest(rec: dict[str, Any]) -> str:
+    """_build_rows 가 한 레코드에서 읽는 필드의 다이제스트. 같으면 색인 행도 같다."""
+    payload = repr([rec.get(field) for field in _ROW_FIELDS])
+    return hashlib.blake2b(payload.encode("utf-8", errors="ignore"), digest_size=16).hexdigest()
+
+
+def _stored_signature(conn: sqlite3.Connection) -> str:
+    row = conn.execute("SELECT value FROM index_meta WHERE key = 'signature'").fetchone()
+    return str(row[0]) if row else ""
+
+
+def _row_changes(
+    conn: sqlite3.Connection, wanted: list[tuple[str, str, dict[str, Any]]], *, rebuild: bool,
+) -> tuple[list[tuple[int]], list[tuple[str, str, dict[str, Any]]]]:
+    """(지울 FTS rowid, 새로 넣을 레코드). ``rebuild`` 면 저장된 행을 보지 않고 전부 새로 넣는다."""
+    missing = collections.Counter((page_id, digest) for page_id, digest, _rec in wanted)
+    drop: list[tuple[int]] = []
+    if not rebuild:
+        for fts_rowid, page_id, digest in conn.execute("SELECT fts_rowid, page_id, digest FROM page_rows").fetchall():
+            if missing[(page_id, digest)] > 0:
+                missing[(page_id, digest)] -= 1
+            else:
+                drop.append((fts_rowid,))
+    add: list[tuple[str, str, dict[str, Any]]] = []
+    for page_id, digest, rec in wanted:
+        if missing[(page_id, digest)] > 0:
+            missing[(page_id, digest)] -= 1
+            add.append((page_id, digest, rec))
+    return drop, add
+
+
 def _sync_once(records: list[dict[str, Any]], sig: str, *, force: bool) -> bool:
+    """색인을 ``records`` 에 맞춘다. 같은 스키마로 만든 색인이면 내용이 바뀐 레코드의 행만 바꾼다.
+
+    실측(2026-12-11, 서버, 7,797 페이지): 저장소가 바뀔 때마다 전체를 지우고 다시 넣어 다음 검색 한 번이
+    10.5초(행 만들기 3.7초 + 쓰기 6.8초)를 기다렸고, 저장소는 한 시간에 5~20번 바뀐다.
+    """
+    current_schema = f"v{_SCHEMA_VERSION}:"
     with _connect() as conn:
         _ensure_schema(conn)
-        if not force:
-            row = conn.execute("SELECT value FROM index_meta WHERE key = 'signature'").fetchone()
-            if row and row[0] == sig:
-                return False
-        rows_to_insert = _build_rows(records)
+        stored = _stored_signature(conn)
+        if not force and stored == sig:
+            return False
+        wanted = [
+            (page_id, _row_digest(rec), rec)
+            for rec in records
+            if (page_id := str(rec.get("id") or "").strip())
+        ]
+        # 행 만들기는 쓰기 잠금 밖에서 한다. 그 사이 다른 연결이 색인을 바꿨으면 잠금 안에서 다시 계산한다.
+        version = conn.execute("PRAGMA data_version").fetchone()[0]
+        rebuild = force or not stored.startswith(current_schema)
+        drop, add = _row_changes(conn, wanted, rebuild=rebuild)
+        rows_to_insert = _build_rows([rec for _page_id, _digest, rec in add]) if add else []
         conn.execute("BEGIN IMMEDIATE")
         try:
-            if not force:
-                row = conn.execute("SELECT value FROM index_meta WHERE key = 'signature'").fetchone()
-                if row and row[0] == sig:
+            if conn.execute("PRAGMA data_version").fetchone()[0] != version:
+                stored = _stored_signature(conn)
+                if not force and stored == sig:
                     conn.execute("COMMIT")
                     return False
-            conn.execute("DELETE FROM pages_fts")
+                rebuild = force or not stored.startswith(current_schema)
+                drop, add = _row_changes(conn, wanted, rebuild=rebuild)
+                rows_to_insert = _build_rows([rec for _page_id, _digest, rec in add]) if add else []
+            if rebuild:
+                conn.execute("DELETE FROM pages_fts")
+                conn.execute("DELETE FROM page_rows")
+            else:
+                conn.executemany("DELETE FROM pages_fts WHERE rowid = ?", drop)
+                conn.executemany("DELETE FROM page_rows WHERE fts_rowid = ?", drop)
+            first = conn.execute("SELECT COALESCE(MAX(fts_rowid), 0) + 1 FROM page_rows").fetchone()[0]
+            numbered = list(enumerate(zip(add, rows_to_insert, strict=True), start=first))
+            conn.executemany(_INSERT_ROW_SQL, [(fts_rowid, *row) for fts_rowid, (_added, row) in numbered])
             conn.executemany(
-                """
-                INSERT INTO pages_fts (page_id, surface, status, updated_at, title, summary, tags, body)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows_to_insert,
+                "INSERT INTO page_rows (fts_rowid, page_id, digest) VALUES (?, ?, ?)",
+                [(fts_rowid, page_id, digest) for fts_rowid, ((page_id, digest, _rec), _row) in numbered],
             )
             conn.execute(
                 "INSERT INTO index_meta (key, value) VALUES ('signature', ?) "
@@ -244,7 +313,7 @@ def sync_index(records: list[dict[str, Any]] | None = None, *, force: bool = Fal
     from . import wiki
 
     if records is None:
-        records = wiki._wiki_records()
+        records = wiki._read_only(wiki._wiki_records)
     sig = _storage_signature(records)
     with _SYNC_LOCK:
         try:
