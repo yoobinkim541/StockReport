@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 import hashlib
 import json
 import os
@@ -100,7 +101,13 @@ def _parse_time(value: object) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def health(*, probe_query: str = "시장", runner: Callable[..., Any] = subprocess.run) -> dict:
+def health(
+    *,
+    probe_query: str = "시장",
+    runner: Callable[..., Any] = subprocess.run,
+    records: Iterable[dict] | None = None,
+) -> dict:
+    """``records`` 를 주면 저장소를 다시 읽지 않는다. 위키 태그가 붙은 레코드를 모두 담고 있어야 한다."""
     if generation_enabled():
         from .qmd_generation import generation_health
         return {"provider": "qmd", **status(), **generation_health(root=generation_root())}
@@ -117,10 +124,11 @@ def health(*, probe_query: str = "시장", runner: Callable[..., Any] = subproce
         datetime.fromtimestamp(latest_export, timezone.utc).isoformat(timespec="seconds")
         if latest_export else ""
     )
-    try:
-        records = shared_memory.inspect_records()
-    except Exception:
-        records = []
+    if records is None:
+        try:
+            records = shared_memory.inspect_records()
+        except Exception:
+            records = []
     wiki_rows = [
         row for row in records
         if "wiki" in {str(tag).lower() for tag in row.get("tags") or []}

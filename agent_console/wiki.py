@@ -793,6 +793,20 @@ def _raw_wiki_record(page_id: str) -> dict | None:
     return None
 
 
+def _copy_json(value: Any) -> Any:
+    """JSON 에서 온 dict·list 트리의 독립 사본. 그 밖의 값이 섞여 있으면 그 부분만 ``deepcopy`` 한다.
+
+    레코드 7,781건의 ``source_knowledge`` 를 ``deepcopy`` 로 복사하면 서버 기준 2.2초였다(2026-12-11 py-spy).
+    """
+    if type(value) is dict:
+        return {key: _copy_json(item) for key, item in value.items()}
+    if type(value) is list:
+        return [_copy_json(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return deepcopy(value)
+
+
 @_cached("all_wiki_pages", ttl=_SNAPSHOT_TTL)
 def _all_wiki_pages() -> list[dict]:
     records = _read_only(_wiki_records)
@@ -936,7 +950,7 @@ def _record_to_page(record: dict) -> dict:
         "merge_event_id": _clean(record.get("merge_event_id") or "", 100),
         "distillation_state": distillation_state,
         "messages": messages,
-        "source_knowledge": deepcopy(record.get("source_knowledge") or {}),
+        "source_knowledge": _copy_json(record.get("source_knowledge") or {}),
         "feedback": merged_feedback,
         "snippet": summary[:260] if summary else "",
         "raw": record,
@@ -1604,7 +1618,10 @@ def wiki_artifacts_dir() -> Path:
 
 def search_health() -> dict:
     try:
-        qmd = qmd_search.health() if hasattr(qmd_search, "health") else qmd_search.status()
+        # 위키 레코드는 이미 읽어 둔 것을 넘긴다. 넘기지 않으면 health 가 66MB events.jsonl 을 한 번 더
+        # 파싱해 저장소가 바뀔 때마다 서버 기준 3초가 더 들었다(2026-12-11 py-spy).
+        qmd = (qmd_search.health(records=_read_only(_wiki_records)) if hasattr(qmd_search, "health")
+               else qmd_search.status())
     except Exception:
         qmd = {"enabled": False, "installed": False}
     qmd_available = bool(qmd.get("enabled") and qmd.get("installed"))

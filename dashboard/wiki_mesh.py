@@ -371,6 +371,9 @@ def _build_adjacency(pages: list[dict[str, Any]]) -> tuple[dict[str, dict[str, W
             return
         current = adjacency[left_id].get(right_id)
         if current:
+            if (current.weight >= weight and current.tags >= tags and current.refs >= refs
+                    and (current.explicit or not explicit)):
+                return
             adjacency[left_id][right_id] = WikiGraphEdge(
                 source=left_id,
                 target=right_id,
