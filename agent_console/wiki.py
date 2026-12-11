@@ -1046,7 +1046,10 @@ def list_pages(*, query: str = "", surface: str = "all", status: str = "all", li
         )
         return pages[:limit] if shared else deepcopy(pages[:limit])
 
-    all_records = _wiki_records()
+    # 순위 계산은 레코드를 읽기만 하므로 전체 사본을 뜨지 않고 고른 결과만 복사한다. 실측(2026-12-11,
+    # 7,778 페이지): 여기·제목 조회·온톨로지 인사이트가 각각 전체를 복사해 build_context_section 한 번이
+    # 2.02초였고, 셋을 없앤 뒤 0.07초다.
+    all_records = _read_only(_wiki_records)
     records = all_records if include_archived else [row for row in all_records if not _record_is_archived(row)]
     if not records:
         return []
@@ -1084,7 +1087,7 @@ def list_pages(*, query: str = "", surface: str = "all", status: str = "all", li
             _absorb(fallback)
     finally:
         _USAGE_BATCH_CTX.reset(token)
-    pages = _apply_backlinks(merged, records)
+    pages = deepcopy(_apply_backlinks(merged, records))
     provider = "qmd" if qmd_pages else ("fts5" if fts_pages else "fallback")
     _record_retrieval_usage(query, surface, status, pages, provider=provider)
     return pages
@@ -1174,14 +1177,18 @@ def _qmd_ranked_pages(records: list[dict], *, query: str, surface: str, status: 
             return []
     except Exception:
         return []
-    source_pages = [_record_to_page(row) for row in records]
     try:
         hits = qmd_search.search(query, limit=limit, surface=surface, status=status)
     except Exception:
         return []
     if not hits:
         return []
-    by_id = {_clean(page.get("id"), 120): page for page in source_pages if page.get("id")}
+    wanted = {_clean(hit.get("page_id") or hit.get("id"), 120) for hit in hits if isinstance(hit, dict)}
+    by_id = {
+        _clean(row.get("id"), 120): _record_to_page(row)
+        for row in records
+        if row.get("id") and _clean(row.get("id"), 120) in wanted
+    }
     out: list[dict] = []
     seen: set[str] = set()
     for hit in hits:
@@ -2874,7 +2881,7 @@ def _title_lookup_for(page_ids: set[str]) -> dict[str, str]:
     if not page_ids:
         return {}
     lookup: dict[str, str] = {}
-    for row in _wiki_records():
+    for row in _read_only(_wiki_records):
         row_id = _clean(row.get("id"), 80)
         if row_id in page_ids:
             lookup[row_id] = _clean(row.get("title") or "위키 페이지", 160)
@@ -2961,7 +2968,7 @@ def _ontology_context(query: str) -> str:
     """질문에 나온 개체의 온톨로지 관계와 인사이트. 온톨로지가 아직 없으면 빈 문자열."""
     if not _clean(query, 400):
         return ""
-    insights = [page for page in _all_wiki_pages()
+    insights = [page for page in _read_only(_all_wiki_pages)
                 if page.get("kind") == wiki_ontology.INSIGHT_KIND and page.get("status") != "archived"]
     return wiki_ontology.context_section(query, insights=insights)
 

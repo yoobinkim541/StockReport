@@ -98,6 +98,27 @@ def test_listed_pages_can_be_modified_without_changing_later_listings(monkeypatc
     assert "changed" not in again[0]["tags"]
 
 
+def test_searched_pages_can_be_modified_without_changing_later_searches(monkeypatch):
+    from agent_console import wiki
+
+    wiki._CACHE.clear()
+    monkeypatch.setattr(wiki.shared_memory, "all_records", lambda: [_wiki_row("page-1")])
+
+    found = wiki.list_pages(query="page-1", limit=10)
+    assert [page["id"] for page in found] == ["page-1"]
+    for value in found[0].values():
+        if isinstance(value, list):
+            value.append("changed")
+        elif isinstance(value, dict):
+            value["changed"] = "changed"
+    found[0]["title"] = "changed"
+
+    again = wiki.list_pages(query="page-1", limit=10)
+    assert [page["id"] for page in again] == ["page-1"]
+    assert "changed" not in repr(again)
+    assert "changed" not in repr(wiki.list_pages(limit=10))
+
+
 def test_cache_drops_snapshots_of_superseded_storage():
     """오래 도는 대시보드에서 저장소가 바뀔 때마다 전체 스냅샷이 하나씩 쌓이면 안 된다."""
     from agent_console import wiki

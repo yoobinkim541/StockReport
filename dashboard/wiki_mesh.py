@@ -633,6 +633,28 @@ def _layout_nodes(nodes: list[dict[str, Any]], edges: list[WikiGraphEdge], *, fo
     return placed()
 
 
+def _graph_corpus(pages: Iterable[dict[str, Any]], *, query: str, surface: str, status: str) -> tuple | None:
+    """선택한 문서와 무관한 준비물: (보이는 문서, 그래프 대상, 인접 관계, 출처별 문서 수, id별 문서).
+
+    문서가 없으면 None.
+    """
+    normalized = [_normalize_page(page) for page in pages or []]
+    if not normalized:
+        return None
+    visible = _visible_pages(normalized, query=query, surface=surface, status=status)
+    corpus = visible or normalized
+    adjacency, ref_counter = _build_adjacency(corpus)
+    pages_by_id = {str(page.get("id") or ""): page for page in corpus if str(page.get("id") or "")}
+    return visible, corpus, dict(adjacency), ref_counter, pages_by_id
+
+
+@st.cache_resource(ttl=600, max_entries=4, show_spinner=False)
+def _cached_graph_corpus(_pages: Iterable[dict[str, Any]], fingerprint: tuple[int, str], *, query: str, surface: str, status: str):
+    # 문서를 고를 때마다 선택만 바뀐다. 준비물까지 다시 만들면 서버에서 클릭마다 5초였고
+    # (2026-12-11 py-spy) 그 대부분이 정규화와 인접 관계였다. 사본 없이 공유한다(읽기 전용).
+    return _graph_corpus(_pages, query=query, surface=surface, status=status)
+
+
 def build_wiki_graph_model(
     pages: Iterable[dict[str, Any]],
     *,
@@ -643,10 +665,17 @@ def build_wiki_graph_model(
     depth: int = 2,
     max_nodes: int | None = None,
     layout: bool = True,
+    fingerprint: tuple[int, str] | None = None,
 ) -> dict[str, Any]:
-    """``layout=False`` 는 좌표 배치를 건너뛴다. 브라우저가 직접 배치하는 화면은 좌표를 읽지 않는다."""
-    normalized = [_normalize_page(page) for page in pages or []]
-    if not normalized:
+    """``layout=False`` 는 좌표 배치를 건너뛴다. 브라우저가 직접 배치하는 화면은 좌표를 읽지 않는다.
+
+    ``fingerprint`` (``_corpus_fingerprint``) 를 주면 선택과 무관한 준비물을 그 키로 캐시해 다시 쓴다.
+    """
+    if fingerprint is None:
+        prepared = _graph_corpus(pages, query=query, surface=surface, status=status)
+    else:
+        prepared = _cached_graph_corpus(pages, fingerprint, query=query, surface=surface, status=status)
+    if prepared is None:
         return {
             "nodes": [],
             "edges": [],
@@ -656,10 +685,7 @@ def build_wiki_graph_model(
             "visible": [],
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
-    visible = _visible_pages(normalized, query=query, surface=surface, status=status)
-    corpus = visible or normalized
-    adjacency, ref_counter = _build_adjacency(corpus)
-    pages_by_id = {str(page.get("id") or ""): page for page in corpus if str(page.get("id") or "")}
+    visible, corpus, adjacency, ref_counter, pages_by_id = prepared
     node_limit = len(corpus) if max_nodes is None or int(max_nodes) <= 0 else min(int(max_nodes), len(corpus))
     selected_id = str(selected_page_id or "").strip()
     if selected_id and selected_id not in pages_by_id:
@@ -1107,6 +1133,7 @@ def _cached_graph_model(
         depth=depth,
         max_nodes=max_nodes,
         layout=layout,
+        fingerprint=fingerprint,
     )
 
 
