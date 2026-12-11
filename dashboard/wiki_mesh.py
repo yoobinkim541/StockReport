@@ -1141,53 +1141,31 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
     import json
     nodes = model.get("nodes") or []
     edges = model.get("edges") or []
-    
-    vis_nodes = []
+    # 노드·연결마다 같은 글꼴·색 설정과 툴팁 틀을 되풀이해 실으면 3,512 노드·30,794 연결에서 문서 하나가
+    # 9.56MB 였고 문서를 고를 때마다 통째로 다시 보냈다(2026-12-11 실측). 값만 싣고 브라우저에서 편다.
+    index = {n["id"]: position for position, n in enumerate(nodes)}
+    compact_nodes = []
     for n in nodes:
-        is_sel = (n["id"] == selected_id)
-        # Degree-based sizing like Obsidian
-        deg = int(n.get("degree", 0))
-        size = 14 + min(22, deg * 1.6)
-        if is_sel:
-            size += 10
-        color = n.get("surface_color") or "#38bdf8"
-        
-        vis_nodes.append({
+        title = str(n.get("title"))
+        label = n.get("title", n["id"])[:24]
+        node = {
             "id": n["id"],
-            "label": n.get("title", n["id"])[:24],
-            "title": (
-                "<div style='font-family:sans-serif;padding:6px;line-height:1.4;'>"
-                f"<b>{n.get('title')}</b><br>"
-                f"<span style='color:#38bdf8;'>화면: {_wiki_label('surface', n.get('surface'))}</span><br>"
-                f"상태: {_wiki_label('status', n.get('status'))}<br>연결: {deg}개</div>"
-            ),
-            "color": {
-                "background": color,
-                "border": "#ffffff" if is_sel else "rgba(255,255,255,0.45)",
-                "highlight": {"background": "#f59e0b", "border": "#ffffff"}
-            },
-            "size": size,
-            "font": {
-                "color": "#f8fafc",
-                "size": 12,
-                "face": "Pretendard, -apple-system, sans-serif",
-                "strokeWidth": 2,
-                "strokeColor": "#191f28"
-            },
-            "borderWidth": 3.0 if is_sel else 1.4
-        })
+            "t": title,
+            "s": _wiki_label("surface", n.get("surface")),
+            "st": _wiki_label("status", n.get("status")),
+            "d": int(n.get("degree", 0)),
+            "c": n.get("surface_color") or "#38bdf8",
+        }
+        if label != title:
+            node["l"] = label
+        compact_nodes.append(node)
+    compact_edges = [
+        [index.get(e.source, e.source), index.get(e.target, e.target), 1 if e.explicit else 0]
+        for e in edges
+    ]
 
-    vis_edges = []
-    for e in edges:
-        vis_edges.append({
-            "from": e.source,
-            "to": e.target,
-            "color": {
-                "color": "rgba(56, 189, 248, 0.42)" if e.explicit else "rgba(148, 163, 184, 0.16)",
-                "highlight": "#f59e0b"
-            },
-            "width": 1.8 if e.explicit else 0.8
-        })
+    def script_json(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
 
     return f'''<!DOCTYPE html>
 <html>
@@ -1212,8 +1190,36 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
 <div class="hint">노드를 드래그해 옮길 수 있습니다. 화면 밖으로는 나가지 않습니다.</div>
 <div id="network"></div>
 <script type="text/javascript">
-  const nodes = new vis.DataSet({json.dumps(vis_nodes, ensure_ascii=False)});
-  const edges = new vis.DataSet({json.dumps(vis_edges, ensure_ascii=False)});
+  const SELECTED = {script_json(selected_id)};
+  const NODES = {script_json(compact_nodes)};
+  const EDGES = {script_json(compact_edges)};
+  const endpoint = (ref) => (typeof ref === "number" ? NODES[ref].id : ref);
+  const nodes = new vis.DataSet(NODES.map((n) => {{
+    const selected = n.id === SELECTED;
+    return {{
+      id: n.id,
+      label: n.l === undefined ? n.t : n.l,
+      title: "<div style='font-family:sans-serif;padding:6px;line-height:1.4;'><b>" + n.t + "</b><br>"
+        + "<span style='color:#38bdf8;'>화면: " + n.s + "</span><br>상태: " + n.st + "<br>연결: " + n.d + "개</div>",
+      color: {{
+        background: n.c,
+        border: selected ? "#ffffff" : "rgba(255,255,255,0.45)",
+        highlight: {{background: "#f59e0b", border: "#ffffff"}}
+      }},
+      size: 14 + Math.min(22, n.d * 1.6) + (selected ? 10 : 0),
+      font: {{
+        color: "#f8fafc", size: 12, face: "Pretendard, -apple-system, sans-serif",
+        strokeWidth: 2, strokeColor: "#191f28"
+      }},
+      borderWidth: selected ? 3.0 : 1.4
+    }};
+  }}));
+  const edges = new vis.DataSet(EDGES.map((e) => ({{
+    from: endpoint(e[0]),
+    to: endpoint(e[1]),
+    color: {{color: e[2] ? "rgba(56, 189, 248, 0.42)" : "rgba(148, 163, 184, 0.16)", highlight: "#f59e0b"}},
+    width: e[2] ? 1.8 : 0.8
+  }})));
   const container = document.getElementById('network');
   function pageChrome() {{
     let bg = "#191f28", fg = "#f9fafb";

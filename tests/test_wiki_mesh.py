@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 
 from dashboard import wiki_mesh
@@ -381,8 +382,9 @@ def test_node_hover_and_network_tooltip_use_korean_labels():
         }],
         "edges": [],
     }, selected_id="p1")
-    assert "화면: 포트폴리오" in html and "상태: 초안" in html
-    assert "상태: draft" not in html
+    node = json.loads(html.split("const NODES = ", 1)[1].split(";\n", 1)[0])[0]
+    assert (node["s"], node["st"]) == ("포트폴리오", "초안")
+    assert "draft" not in html and "portfolio" not in html
 
 
 def test_mesh_stats_caption_hides_filter_keys():

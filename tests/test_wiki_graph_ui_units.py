@@ -32,9 +32,10 @@ def test_obsidian_html_enables_node_dragging_with_all_nodes_and_edges():
     model = wiki_mesh.build_wiki_graph_model(pages, depth=1, max_nodes=10)
     html = wiki_mesh.build_obsidian_network_html(model)
     assert "dragNodes: true" in html and "forceAtlas2Based" in html
-    assert html.count('"id": "a"') == 1 and html.count('"id": "b"') == 1
-    nodes = json.loads(html.split("new vis.DataSet(", 1)[1].split(");", 1)[0])
-    assert {n["id"] for n in nodes} == {"a", "b"}
+    nodes = json.loads(html.split("const NODES = ", 1)[1].split(";\n", 1)[0])
+    edges = json.loads(html.split("const EDGES = ", 1)[1].split(";\n", 1)[0])
+    assert sorted(n["id"] for n in nodes) == ["a", "b"]
+    assert len(edges) == len(model["edges"])
 
 
 def test_active_status_filter_hides_only_archived_pages():
