@@ -1681,14 +1681,17 @@ def _lint_relational_issues(pages: list[dict]) -> list[dict]:
         for key, group in index.items():
             if len(group) < 2 or len(group) > MAX_CROSS_REF_GROUP:
                 continue
+            ids = [_clean(page.get("id"), 80) for page in group]
             for i in range(len(group)):
+                left_id = ids[i]
                 for j in range(i + 1, len(group)):
-                    left_id = _clean(group[i].get("id"), 80)
-                    right_id = _clean(group[j].get("id"), 80)
+                    right_id = ids[j]
                     if not left_id or not right_id or left_id == right_id or right_id in neighbors[left_id]:
                         continue
-                    titles.setdefault(left_id, _clean(group[i].get("title") or "위키 페이지", 160))
-                    titles.setdefault(right_id, _clean(group[j].get("title") or "위키 페이지", 160))
+                    if left_id not in titles:
+                        titles[left_id] = _clean(group[i].get("title") or "위키 페이지", 160)
+                    if right_id not in titles:
+                        titles[right_id] = _clean(group[j].get("title") or "위키 페이지", 160)
                     pair = (left_id, right_id) if left_id < right_id else (right_id, left_id)
                     shared.setdefault(pair, {"tickers": set(), "refs": set()})[signal].add(key)
 

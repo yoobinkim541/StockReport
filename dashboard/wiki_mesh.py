@@ -1156,6 +1156,16 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
     # 노드·연결마다 같은 글꼴·색 설정과 툴팁 틀을 되풀이해 실으면 3,512 노드·30,794 연결에서 문서 하나가
     # 9.56MB 였고 문서를 고를 때마다 통째로 다시 보냈다(2026-12-11 실측). 값만 싣고 브라우저에서 편다.
     index = {n["id"]: position for position, n in enumerate(nodes)}
+    # _wiki_label 은 호출마다 import 문을 다시 거친다. 값 종류는 몇 개뿐이라 한 번씩만 부른다
+    # (3,532 노드에서 서버 py-spy 1.65초, 2026-12-11).
+    labels: dict[tuple[str, str], str] = {}
+
+    def label_for(kind: str, value: object) -> str:
+        key = (kind, str(value or ""))
+        if key not in labels:
+            labels[key] = _wiki_label(kind, value)
+        return labels[key]
+
     compact_nodes = []
     for n in nodes:
         title = str(n.get("title"))
@@ -1163,8 +1173,8 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
         node = {
             "id": n["id"],
             "t": title,
-            "s": _wiki_label("surface", n.get("surface")),
-            "st": _wiki_label("status", n.get("status")),
+            "s": label_for("surface", n.get("surface")),
+            "st": label_for("status", n.get("status")),
             "d": int(n.get("degree", 0)),
             "c": n.get("surface_color") or "#38bdf8",
         }
