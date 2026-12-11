@@ -1082,7 +1082,7 @@ def _corpus_fingerprint(pages: list[dict[str, Any]]) -> tuple[int, str]:
     return (len(pages), latest)
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_resource(ttl=600, max_entries=4, show_spinner=False)
 def _cached_graph_model(
     _pages: list[dict[str, Any]],
     fingerprint: tuple[int, str],
@@ -1095,8 +1095,9 @@ def _cached_graph_model(
     max_nodes: int | None,
     layout: bool = True,
 ) -> dict[str, Any]:
-    # fingerprint 는 캐시 키에만 쓰인다 — _pages(밑줄 접두) 는 st.cache_data 가
-    # 해싱하지 않고 캐시 미스일 때만 실제로 읽는다.
+    # fingerprint 는 캐시 키에만 쓰인다 — _pages(밑줄 접두) 는 해싱하지 않고 캐시 미스일 때만
+    # 실제로 읽는다. 모델은 사본 없이 공유한다(읽기 전용): st.cache_data 로 매번 복원하면
+    # 3천여 노드·3만 연결에서 서버 기준 rerun 마다 1.4초였다.
     return build_wiki_graph_model(
         _pages,
         selected_page_id=selected_page_id,

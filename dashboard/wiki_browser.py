@@ -1021,7 +1021,7 @@ def _cached_context_section(fingerprint: tuple[int, str], *, query: str, surface
     return core_wiki.build_context_section(query=query, surface=surface, limit=limit)
 
 
-@st.cache_data(ttl=300, max_entries=2, show_spinner=False)
+@st.cache_resource(ttl=300, max_entries=2, show_spinner=False)
 def _snapshot_for(signature: str) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], NormalizedPages]:
     """wiki.list_pages/search_health/lint_pages 와 정규화한 페이지 — 전체 위키 스냅샷.
 
@@ -1031,8 +1031,9 @@ def _snapshot_for(signature: str) -> tuple[list[dict[str, Any]], dict[str, Any],
     TTL 만 쓰던 때는 화면을 그리는 데만 30초가 넘어 매번 캐시가 만료됐고, 건강 지표·병합
     이력·목록이 각자 전체를 다시 정규화해 서버에서 한 번 그릴 때 24초를 썼다.
     """
-    # 캐시 미스 때 st.cache_data 는 계산한 객체를 그대로 돌려주므로 위키 캐시와 공유하지 않는
-    # 사본이 필요하다. 이 크기에서는 pickle 왕복이 deepcopy 보다 빠르다.
+    # 돌려주는 객체는 모든 rerun 이 사본 없이 함께 읽는다(읽기 전용). st.cache_data 로 매번
+    # 복원하면 이 크기에서 서버 기준 rerun 마다 2초였다. 화면 쪽 실수가 위키 모듈의 캐시까지
+    # 번지지 않게 페이지는 따로 떠 둔다. pickle 왕복이 deepcopy 보다 빠르다.
     pages_all = pickle.loads(pickle.dumps(
         core_wiki.list_pages(query="", surface="all", status="all", limit=10000, shared=True),
         pickle.HIGHEST_PROTOCOL,
@@ -1049,6 +1050,7 @@ def _snapshot_for(signature: str) -> tuple[list[dict[str, Any]], dict[str, Any],
 
 
 def _wiki_snapshot() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], NormalizedPages]:
+    """(전체 페이지, 검색 상태, 점검, 정규화한 페이지). 캐시 객체 그대로이므로 고치지 않는다."""
     return _snapshot_for(core_wiki._cache_storage_signature())
 
 
