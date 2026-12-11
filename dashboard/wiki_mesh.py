@@ -573,6 +573,11 @@ def _layout_large_nodes(nodes: list[dict[str, Any]], *, focus_surface: str, sele
     return {node_id: (x / scale, y / scale) for node_id, (x, y) in positions.items()}
 
 
+# 반발력은 노드 쌍마다 계산해 n² 로 는다. 2026-12-11 전체 위키(7,778 페이지) 그래프에서 배치
+# 한 번이 로컬 32~52초였다. 이보다 크면 테마 성단 초기 배치를 그대로 쓴다.
+_FORCE_LAYOUT_MAX_NODES = 800
+
+
 def _layout_nodes(nodes: list[dict[str, Any]], edges: list[WikiGraphEdge], *, focus_surface: str, selected_id: str) -> dict[str, tuple[float, float]]:
     if not nodes:
         return {}
@@ -581,53 +586,51 @@ def _layout_nodes(nodes: list[dict[str, Any]], edges: list[WikiGraphEdge], *, fo
     centers = _theme_cluster_centers(themes)
     seed = sum(ord(ch) for ch in f"{focus_surface}|{selected_id}|{len(nodes)}")
     rng = np.random.default_rng(seed)
-    positions = np.zeros((len(nodes), 2), dtype=float)
-    node_index = {str(node["id"]): idx for idx, node in enumerate(nodes)}
-    for idx, node in enumerate(nodes):
-        theme = core_wiki._index_category(node)
-        center = centers.get(theme, np.array([0.0, 0.0], dtype=float))
-        positions[idx] = center + rng.normal(scale=0.45, size=2)
-        if str(node.get("id") or "") == selected_id:
-            positions[idx] = np.array([0.0, 0.0], dtype=float)
-    edge_pairs: list[tuple[int, int, int]] = []
-    for edge in edges:
-        i = node_index.get(edge.source)
-        j = node_index.get(edge.target)
-        if i is None or j is None:
-            continue
-        edge_pairs.append((i, j, max(1, int(edge.weight))))
-    if not edge_pairs:
-        return {str(node["id"]): (float(positions[idx, 0]), float(positions[idx, 1])) for idx, node in enumerate(nodes)}
-    k = math.sqrt(max(1.0, 12.0 / max(1, len(nodes))))
-    for _ in range(70):
-        disp = np.zeros_like(positions)
-        delta = positions[:, None, :] - positions[None, :, :]
-        dist = np.linalg.norm(delta, axis=2) + 1e-6
-        rep = (k * k) / (dist * dist)
-        np.fill_diagonal(rep, 0.0)
-        disp += np.sum((delta / dist[:, :, None]) * rep[:, :, None], axis=1)
+    ids = [str(node["id"]) for node in nodes]
+    origin = np.zeros(2, dtype=float)
+    anchors = np.array([centers.get(theme, origin) for theme in themes], dtype=float)
+    positions = anchors + rng.normal(scale=0.45, size=(len(nodes), 2))
+    selected = [idx for idx, node in enumerate(nodes) if str(node.get("id") or "") == selected_id]
+    positions[selected] = 0.0
 
-        for i, j, weight in edge_pairs:
-            diff = positions[i] - positions[j]
-            d = float(np.linalg.norm(diff) + 1e-6)
-            force = (d * d / k) * (1.0 / (1.0 + weight * 0.18))
-            step = diff / d * force
-            disp[i] -= step
-            disp[j] += step
+    def placed() -> dict[str, tuple[float, float]]:
+        return {node_id: (float(positions[idx, 0]), float(positions[idx, 1])) for idx, node_id in enumerate(ids)}
 
-        for idx, node in enumerate(nodes):
-            theme = core_wiki._index_category(node)
-            center = centers.get(theme, np.array([0.0, 0.0], dtype=float))
+    node_index = {node_id: idx for idx, node_id in enumerate(ids)}
+    pairs = [
+        (node_index[edge.source], node_index[edge.target], max(1, int(edge.weight)))
+        for edge in edges
+        if edge.source in node_index and edge.target in node_index
+    ]
+    if not pairs:
+        return placed()
+    if len(nodes) <= _FORCE_LAYOUT_MAX_NODES:
+        source = np.array([pair[0] for pair in pairs], dtype=int)
+        target = np.array([pair[1] for pair in pairs], dtype=int)
+        damping = 1.0 / (1.0 + np.array([pair[2] for pair in pairs], dtype=float) * 0.18)
+        k = math.sqrt(max(1.0, 12.0 / max(1, len(nodes))))
+        for _ in range(70):
+            delta = positions[:, None, :] - positions[None, :, :]
+            dist = np.linalg.norm(delta, axis=2) + 1e-6
+            rep = (k * k) / (dist * dist)
+            np.fill_diagonal(rep, 0.0)
+            disp = np.sum((delta / dist[:, :, None]) * rep[:, :, None], axis=1)
+
+            diff = positions[source] - positions[target]
+            length = np.linalg.norm(diff, axis=1) + 1e-6
+            step = diff / length[:, None] * ((length * length / k) * damping)[:, None]
+            np.subtract.at(disp, source, step)
+            np.add.at(disp, target, step)
+
             # Stronger cluster coherence: pull firmly toward own theme center
-            disp[idx] += (center - positions[idx]) * 0.08
-            if str(node.get("id") or "") == selected_id:
-                disp[idx] += -positions[idx] * 0.08
+            disp += (anchors - positions) * 0.08
+            disp[selected] -= positions[selected] * 0.08
 
-        positions += np.clip(disp, -1.4, 1.4) * 0.03
+            positions += np.clip(disp, -1.4, 1.4) * 0.03
 
     max_abs = float(np.max(np.abs(positions))) or 1.0
     positions = positions / max(1.2, max_abs)
-    return {str(node["id"]): (float(positions[idx, 0]), float(positions[idx, 1])) for idx, node in enumerate(nodes)}
+    return placed()
 
 
 def build_wiki_graph_model(
@@ -639,7 +642,9 @@ def build_wiki_graph_model(
     status: str = "all",
     depth: int = 2,
     max_nodes: int | None = None,
+    layout: bool = True,
 ) -> dict[str, Any]:
+    """``layout=False`` 는 좌표 배치를 건너뛴다. 브라우저가 직접 배치하는 화면은 좌표를 읽지 않는다."""
     normalized = [_normalize_page(page) for page in pages or []]
     if not normalized:
         return {
@@ -713,7 +718,9 @@ def build_wiki_graph_model(
             )
     ordered_edges = list(edges.values())
     focus_surface = surface if surface != "all" else ""
-    positions = _layout_nodes(nodes, ordered_edges, focus_surface=focus_surface, selected_id=selected_id)
+    positions = (
+        _layout_nodes(nodes, ordered_edges, focus_surface=focus_surface, selected_id=selected_id) if layout else {}
+    )
     from agent_console import wiki as core_wiki
     groups: list[dict[str, Any]] = []
     by_theme: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1086,6 +1093,7 @@ def _cached_graph_model(
     status: str,
     depth: int,
     max_nodes: int | None,
+    layout: bool = True,
 ) -> dict[str, Any]:
     # fingerprint 는 캐시 키에만 쓰인다 — _pages(밑줄 접두) 는 st.cache_data 가
     # 해싱하지 않고 캐시 미스일 때만 실제로 읽는다.
@@ -1097,6 +1105,7 @@ def _cached_graph_model(
         status=status,
         depth=depth,
         max_nodes=max_nodes,
+        layout=layout,
     )
 
 
@@ -1305,6 +1314,8 @@ def render_wiki_mesh(
     if fit_pressed:
         st.session_state[f"{key}_fit_token"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+    # 드래그 화면은 vis-network 가 브라우저에서 노드를 배치한다. 좌표는 Plotly 화면만 쓴다.
+    toggle_key = f"{key}_drag_drop_toggle"
     pages_list = list(pages)
     model = _cached_graph_model(
         pages_list,
@@ -1315,6 +1326,7 @@ def render_wiki_mesh(
         status=status,
         depth=graph_depth,
         max_nodes=max_nodes,
+        layout=not st.session_state.get(toggle_key, True),
     )
     nodes = model.get("nodes") or []
     if not nodes:
@@ -1347,7 +1359,7 @@ def render_wiki_mesh(
     interactive_mode = mode_col2.toggle(
         "드래그로 노드 옮기기",
         value=True,
-        key=f"{key}_drag_drop_toggle"
+        key=toggle_key,
     )
 
     if interactive_mode:

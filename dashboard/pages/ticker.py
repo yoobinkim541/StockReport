@@ -2177,8 +2177,16 @@ def _peer_comparables_section(ticker, m, is_kr):
         return
     rows = [{"종목": ticker_names.label(ticker, m.get("name")), "PER": m.get("per"),
              "PBR": m.get("pbr"), "ROE(%)": (m.get("roe") or 0) * 100 if m.get("roe") is not None else None}]
-    for p in peers:
-        pm = (cached.valuation(p) or {}).get("metrics") or {}
+    # 피어 밸류에이션은 종목마다 수 초짜리 조회라 동시에 받는다(2026-12-11 서버 실측: 직렬 18초).
+    # 워커가 캐시를 쓰도록 ScriptRunContext 를 붙인다.
+    from concurrent.futures import ThreadPoolExecutor
+
+    from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+    with ThreadPoolExecutor(max_workers=len(peers), initializer=add_script_run_ctx,
+                            initargs=(None, get_script_run_ctx())) as ex:
+        valuations = list(ex.map(cached.valuation, peers))
+    for p, valuation in zip(peers, valuations):
+        pm = (valuation or {}).get("metrics") or {}
         if not pm or (pm.get("market_type") == "kr" and pm.get("kr_yf_fallback")):
             continue
         rows.append({"종목": ticker_names.label(p), "PER": pm.get("per"), "PBR": pm.get("pbr"),

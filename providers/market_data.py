@@ -358,7 +358,8 @@ def _history_cached(symbol: str, period: str = "1y"):
         hist = normalize_ohlc_frame(hist)
         now = time.time()
         # 만료 엔트리 정리 — 인-프로세스 캐시 무한 증가 방지 (상시 봇 프로세스)
-        for k in [k for k, v in _HIST_CACHE.items() if now - v[0] >= _HIST_CACHE_TTL_S]:
+        # list(...) 로 한 번에 떠서 다른 스레드의 삽입과 겹쳐도 순회가 깨지지 않게 한다.
+        for k in [k for k, v in list(_HIST_CACHE.items()) if now - v[0] >= _HIST_CACHE_TTL_S]:
             _HIST_CACHE.pop(k, None)
         _HIST_CACHE[key] = (now, hist)
     return hist if hist is not None else pd.DataFrame()

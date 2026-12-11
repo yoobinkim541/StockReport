@@ -81,3 +81,40 @@ def test_stats_reuses_normalized_page_snapshot(monkeypatch):
     assert result["total"] == 1
     assert result["status_counts"] == {"stable": 1}
     assert result["kind_counts"] == {"risk": 1}
+
+
+def test_listed_pages_can_be_modified_without_changing_later_listings(monkeypatch):
+    from agent_console import wiki
+
+    wiki._CACHE.clear()
+    monkeypatch.setattr(wiki.shared_memory, "all_records", lambda: [_wiki_row("page-1")])
+
+    listed = wiki.list_pages(limit=10)
+    listed[0]["title"] = "changed"
+    listed[0]["tags"].append("changed")
+
+    again = wiki.list_pages(limit=10)
+    assert again[0]["title"] == "page-1"
+    assert "changed" not in again[0]["tags"]
+
+
+def test_cache_drops_snapshots_of_superseded_storage():
+    """오래 도는 대시보드에서 저장소가 바뀔 때마다 전체 스냅샷이 하나씩 쌓이면 안 된다."""
+    from agent_console import wiki
+
+    signature = ["v1"]
+
+    @wiki._cached("superseded_probe", sig_fn=lambda: signature[0])
+    def snapshot(name):
+        return [signature[0], name]
+
+    try:
+        assert snapshot("a") == ["v1", "a"]
+        assert snapshot("b") == ["v1", "b"]
+        signature[0] = "v2"
+        assert snapshot("a") == ["v2", "a"]
+        kept = [value for key, (_, value) in wiki._CACHE.items() if key.startswith("superseded_probe:")]
+        assert kept == [["v2", "a"]]
+    finally:
+        for key in [key for key in wiki._CACHE if key.startswith("superseded_probe:")]:
+            wiki._CACHE.pop(key, None)

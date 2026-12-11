@@ -403,6 +403,24 @@ def test_cached_wiki_snapshot_reuses_list_pages_across_reruns(monkeypatch):
     assert pages1 == pages2 == [{"id": "p1", "title": "A"}]
 
 
+def test_cached_wiki_snapshot_reloads_when_wiki_storage_changes(monkeypatch):
+    """수집·자동 병합이 저장소를 바꾸면 TTL 을 기다리지 않고 다음 rerun 에 새 목록이 보여야 한다."""
+    from dashboard import wiki_browser
+
+    wiki_browser._cached_wiki_snapshot.clear()
+    stored = {"signature": "before", "pages": [{"id": "p1", "title": "A"}]}
+    monkeypatch.setattr(wiki_browser.core_wiki, "_cache_storage_signature", lambda: stored["signature"])
+    monkeypatch.setattr(wiki_browser.core_wiki, "list_pages", lambda **kwargs: stored["pages"])
+    monkeypatch.setattr(wiki_browser.core_wiki, "search_health", lambda: {"provider": "qmd"})
+    monkeypatch.setattr(wiki_browser.core_wiki, "lint_pages", lambda: {"issue_count": 0})
+
+    assert [page["id"] for page in wiki_browser._cached_wiki_snapshot()[0]] == ["p1"]
+    stored.update(signature="after", pages=[{"id": "p1", "title": "A"}, {"id": "p2", "title": "B"}])
+    pages, _, _, normalized = wiki_browser._wiki_snapshot()
+    assert [page["id"] for page in pages] == ["p1", "p2"]
+    assert [page["id"] for page in normalized] == ["p1", "p2"]
+
+
 def test_display_source_ref_hides_storage_keys():
     assert wiki_browser.display_source_ref("conversation:002") == "대화"
     assert wiki_browser.display_source_ref("source:saveticker:2026") == "📰 SaveTicker"

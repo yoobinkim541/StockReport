@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import pickle
 import re
 from typing import Any
 
@@ -789,8 +790,14 @@ def _normalize_page(page: dict[str, Any] | WikiPage) -> dict[str, Any]:
     return _record_to_page(dict(page))
 
 
+class NormalizedPages(list):
+    """`_normalize_pages` 가 돌려주는 목록. 다시 넘기면 한 번 더 정규화하지 않는다."""
+
+
 def _normalize_pages(pages: Iterable[dict[str, Any] | WikiPage]) -> list[dict[str, Any]]:
-    return [_normalize_page(page) for page in pages or []]
+    if isinstance(pages, NormalizedPages):
+        return pages
+    return NormalizedPages(_normalize_page(page) for page in pages or [])
 
 
 def _matches_surface(page: dict[str, Any], surface: str) -> bool:
@@ -904,7 +911,7 @@ def build_merge_log(pages: Iterable[dict[str, Any] | WikiPage], *, limit: int = 
     자기 관점의 merge_history를 따로 들기 때문에(agent_console.wiki._merge_pages)
     같은 event_id 가 여러 페이지에 걸쳐 중복 등장한다 — event_id 로 한 번만 센다.
     """
-    normalized = _normalize_pages(list(pages or []))
+    normalized = _normalize_pages(pages)
     by_id = {str(page.get("id") or ""): page for page in normalized if page.get("id")}
     events: dict[str, dict[str, Any]] = {}
     for page in normalized:
@@ -1014,19 +1021,22 @@ def _cached_context_section(fingerprint: tuple[int, str], *, query: str, surface
     return core_wiki.build_context_section(query=query, surface=surface, limit=limit)
 
 
-@st.cache_data(ttl=30, show_spinner=False)
-def _cached_wiki_snapshot() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    """wiki.list_pages/search_health/lint_pages 캐시 — 전체 위키 스냅샷.
+@st.cache_data(ttl=300, max_entries=2, show_spinner=False)
+def _snapshot_for(signature: str) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], NormalizedPages]:
+    """wiki.list_pages/search_health/lint_pages 와 정규화한 페이지 — 전체 위키 스냅샷.
 
-    실측(2026-09-06): 이 세 호출만으로 약 4.3초(2.4+0.4+1.5) — 그래프·문맥
-    캐시로 줄인 이득이 상호작용마다 여기서 다시 새고 있었다. list_pages 는
-    다른 캐시들의 지문(fingerprint) 원천이라 자기 자신을 지문으로 캐시할 수
-    없으므로, 짧은 TTL(30초)로 캐시한다 — 실시간 수집·자동 병합이 잦은
-    시스템이라 너무 길게 캐시하면 방금 일어난 변화가 늦게 보일 수 있다.
-    이 세션에서 직접 저장/삭제/승격한 경우엔 그 즉시 .clear() 로 무효화해
-    자기 변경은 항상 바로 보이게 한다.
+    키는 위키 저장소 시그니처(events.jsonl·사용량 사이드카)라 수집·자동 병합이 저장소를
+    바꾸면 다음 rerun 에 바로 다시 읽는다. TTL 은 시그니처에 잡히지 않는 검색 색인 상태와
+    점검의 30일 기준 때문에 둔다. 실측(2026-12-11, 7,778 페이지, 프로파일러 기준): 30초
+    TTL 만 쓰던 때는 화면을 그리는 데만 30초가 넘어 매번 캐시가 만료됐고, 건강 지표·병합
+    이력·목록이 각자 전체를 다시 정규화해 서버에서 한 번 그릴 때 24초를 썼다.
     """
-    pages_all = core_wiki.list_pages(query="", surface="all", status="all", limit=10000)
+    # 캐시 미스 때 st.cache_data 는 계산한 객체를 그대로 돌려주므로 위키 캐시와 공유하지 않는
+    # 사본이 필요하다. 이 크기에서는 pickle 왕복이 deepcopy 보다 빠르다.
+    pages_all = pickle.loads(pickle.dumps(
+        core_wiki.list_pages(query="", surface="all", status="all", limit=10000, shared=True),
+        pickle.HIGHEST_PROTOCOL,
+    ))
     try:
         search_health = core_wiki.search_health()
     except Exception:
@@ -1035,7 +1045,19 @@ def _cached_wiki_snapshot() -> tuple[list[dict[str, Any]], dict[str, Any], dict[
         lint = core_wiki.lint_pages()
     except Exception:
         lint = {"issue_count": 0, "issues": []}
-    return pages_all, search_health, lint
+    return pages_all, search_health, lint, _normalize_pages(pages_all)
+
+
+def _wiki_snapshot() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], NormalizedPages]:
+    return _snapshot_for(core_wiki._cache_storage_signature())
+
+
+def _cached_wiki_snapshot() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    return _wiki_snapshot()[:3]
+
+
+# 이 세션에서 저장·삭제·승격한 직후에는 .clear() 로 비워 자기 변경이 바로 보이게 한다.
+_cached_wiki_snapshot.clear = _snapshot_for.clear
 
 
 def _wiki_stats() -> dict[str, Any]:
@@ -1107,8 +1129,8 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
     stats = _wiki_stats()
     render_wiki_status_metrics(stats)
 
-    pages_all, search_health, lint = _cached_wiki_snapshot()
-    health = build_wiki_health_model(pages_all, search_health=search_health, lint=lint)
+    pages_all, search_health, lint, normalized = _wiki_snapshot()
+    health = build_wiki_health_model(normalized, search_health=search_health, lint=lint)
 
     hcols = st.columns(6)
     hcols[0].metric("검색", option_label({"qmd": "검색 색인", "fallback": "기본 검색"}, str(health.get("provider") or "fallback")))
@@ -1118,7 +1140,7 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
     hcols[4].metric("점검", f"{health.get('lint_issue_count', 0)}")
     hcols[5].metric("열린 질문", f"{health.get('open_question_count', 0)}")
 
-    merge_log = build_merge_log(pages_all, limit=30)
+    merge_log = build_merge_log(normalized, limit=30)
     with st.expander(f"최근 병합 이력 · {len(merge_log)}건", expanded=False):
         if not merge_log:
             st.caption("아직 병합된 문서가 없습니다.")
@@ -1188,7 +1210,7 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
         st.session_state["agent_wiki_selected_page_id"] = selected_page_id
 
     browser = build_browser_model(
-        pages_all,
+        normalized,
         selected_page_id=selected_page_id,
         query=query,
         surface=surface_filter,
@@ -1262,7 +1284,7 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
         selected_page_id = load_selected_id
         st.session_state["agent_wiki_selected_page_id"] = selected_page_id
         browser = build_browser_model(
-            pages_all,
+            normalized,
             selected_page_id=selected_page_id,
             query=query,
             surface=surface_filter,

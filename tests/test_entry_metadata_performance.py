@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 from pandas.testing import assert_frame_equal, assert_series_equal
 from ml.entry_analyzer import _calculation_data, _compute_ticker_features
+from ml.strategy_studio.contracts import DataSnapshot, DataStamp
 
 class NoDeepcopy:
     def __deepcopy__(self, memo):
@@ -37,3 +38,11 @@ def test_features_ignore_snapshot_without_changing_results():
     assert_frame_equal(actual, expected)
     assert price.attrs["data_snapshot"] is marker
     assert vix.attrs["data_snapshot"] is marker
+
+def test_series_operations_share_the_immutable_data_snapshot():
+    """pandas 는 연산마다 attrs 를 deepcopy 한다. 봉마다 스탬프가 붙은 스냅샷을 그때마다
+    복사해 대시보드 홈의 상세 시장 데이터가 194초 걸렸다(2026-12-11 서버 실측)."""
+    snapshot = DataSnapshot([DataStamp("A", "2026-08-28T10:00:00Z", "kis", "1d", "complete")], None, "complete")
+    frame = pd.DataFrame({"Close": [1., 2., 3.]})
+    frame.attrs["data_snapshot"] = snapshot
+    assert frame["Close"].pct_change().attrs["data_snapshot"] is snapshot

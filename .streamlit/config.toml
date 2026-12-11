@@ -2,6 +2,11 @@
 # 가격 등락은 상승 빨강·하락 파랑. Streamlit 은 양수 델타에 greenColor 를 칠하므로
 # greenColor 에 토스 빨강, redColor 에 토스 파랑을 넣는다.
 
+# 스크립트 실행이 끝날 때마다 전체 GC 를 돌리지 않는다. 위키 스냅샷을 쥔 프로세스에서는
+# 그 한 번이 1.6초였고 그동안 화면 전송도 멈춰, 모든 클릭이 그만큼 늦게 그려졌다.
+[runner]
+postScriptGC = false
+
 [theme]
 base = "dark"
 primaryColor = "#3182f6"

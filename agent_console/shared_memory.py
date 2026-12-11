@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -120,6 +121,20 @@ def split_identity_tag(value: object) -> str:
     return ""
 
 
+@functools.lru_cache(maxsize=32768)
+def _in_report_archive(text: str, root: str) -> bool:
+    """Whether the absolute path ``text`` lies in the raw or text archive under the reports root.
+
+    Resolving a path stats each of its components. On 2026-12-11 one dashboard render of the wiki
+    made 200k ``resolve`` calls over the same refs, 1.2M ``lstat`` on the server.
+    """
+    try:
+        relative = Path(text).expanduser().resolve().relative_to(Path(root).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return bool(relative.parts and relative.parts[0] in {"raw", "text"})
+
+
 def normalize_artifact_refs(values: Iterable[object] | object, *, limit: int = 20) -> list[str]:
     """Keep bounded source identifiers intact rather than truncating pointers."""
     if isinstance(values, (str, bytes)):
@@ -131,15 +146,10 @@ def normalize_artifact_refs(values: Iterable[object] | object, *, limit: int = 2
     for value in values:
         text = str(value or "").replace("\x00", " ").strip()
         source_path = False
-        try:
+        if text.startswith(("/", "~")):  # only these can be absolute once the home prefix is expanded
             from reports.raw_archive import reports_root
 
-            path = Path(text).expanduser()
-            if path.is_absolute():
-                relative = path.resolve().relative_to(reports_root().resolve())
-                source_path = bool(relative.parts and relative.parts[0] in {"raw", "text"})
-        except (OSError, RuntimeError, ValueError):
-            pass
+            source_path = _in_report_archive(text, str(reports_root()))
         text = _redact_sensitive(text, redact_local_paths=not source_path)
         if not text or len(text) > ARTIFACT_REF_MAX_CHARS or text in seen:
             continue

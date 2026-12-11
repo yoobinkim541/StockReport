@@ -48,6 +48,9 @@ REPORT_CITATION_MARKER = "리포트 인용 요약"
 
 _CACHE: dict[str, tuple[float, Any]] = {}
 _CACHE_TTL = 30.0
+# 레코드와 페이지 스냅샷은 저장소 시그니처만으로 결정된다. 30초마다 다시 만들면 7,778 페이지
+# 변환이 로컬에서 2.4초라, 위키 화면을 30초 넘게 띄워 둔 뒤의 클릭마다 그만큼 더 기다렸다.
+_SNAPSHOT_TTL = 600.0
 MERGE_HISTORY_LIMIT = 50
 MAX_MERGE_SOURCES = 8
 MAX_WIKI_REVISION_BYTES = 1_000_000
@@ -90,15 +93,21 @@ def _cached(key_prefix: str, ttl: float = _CACHE_TTL, sig_fn: Callable[[], str] 
     hash()가 아니라 repr() 로 키를 만든다 — hash(list)는 TypeError를 낸다.
     호출부가 결과를 고쳐도 캐시가 오염되지 않게 사본을 돌려준다. 페이지 5천여 개 스냅샷은
     사본 한 번이 수 초라, 읽기만 하는 내부 순회는 `_read_only` 로 사본 없이 읽는다.
+    저장소 시그니처가 바뀌면 지난 시그니처의 항목은 버린다. 남겨 두면 대시보드처럼 오래 도는
+    프로세스에 전체 스냅샷이 방문마다 하나씩 쌓인다.
     """
     def decorator(func):
         def shared(*args, **kwargs):
-            k = f"{key_prefix}:{sig_fn()}:{args!r}:{sorted(kwargs.items())!r}"
+            live = f"{key_prefix}:{sig_fn()}:"
+            k = f"{live}{args!r}:{sorted(kwargs.items())!r}"
             now = time.monotonic()
             cached = _CACHE.get(k)
             if cached and (now - cached[0]) < ttl:
                 return cached[1]
             r = func(*args, **kwargs)
+            for key in list(_CACHE):
+                if key.startswith(f"{key_prefix}:") and not key.startswith(live):
+                    _CACHE.pop(key, None)
             _CACHE[k] = (now, r)
             return r
 
@@ -765,7 +774,7 @@ def _is_wiki_record(record: dict) -> bool:
     return surface == WIKI_SURFACE
 
 
-@_cached("wiki_records", sig_fn=_events_storage_signature)
+@_cached("wiki_records", ttl=_SNAPSHOT_TTL, sig_fn=_events_storage_signature)
 def _wiki_records() -> list[dict]:
     try:
         rows = shared_memory.all_records()
@@ -784,7 +793,7 @@ def _raw_wiki_record(page_id: str) -> dict | None:
     return None
 
 
-@_cached("all_wiki_pages")
+@_cached("all_wiki_pages", ttl=_SNAPSHOT_TTL)
 def _all_wiki_pages() -> list[dict]:
     records = _read_only(_wiki_records)
     token = _USAGE_BATCH_CTX.set(wiki_usage_store.get_all_usage())
@@ -1007,9 +1016,12 @@ def _record_is_archived(record: dict) -> bool:
 
 
 def list_pages(*, query: str = "", surface: str = "all", status: str = "all", limit: int = 20,
-               include_archived: bool = True) -> list[dict]:
+               include_archived: bool = True, shared: bool = False) -> list[dict]:
     """Rank or list pages. ``include_archived=False`` is the knowledge view for LLM context;
-    the browser and batch jobs keep the full history view by default."""
+    the browser and batch jobs keep the full history view by default.
+
+    ``shared=True`` skips the copy when listing without a query: the result is the cached page
+    objects themselves and the caller must not modify them."""
     limit = max(1, min(int(limit or 20), 10000))
     query = _clean(query, 600)
     surface = _clean(surface or "all", 60).lower() or "all"
@@ -1020,7 +1032,7 @@ def list_pages(*, query: str = "", surface: str = "all", status: str = "all", li
     if not query:
         pages = [
             page
-            for page in _all_wiki_pages()
+            for page in _read_only(_all_wiki_pages)
             if (status == "all" or str(page.get("status") or "draft").lower() == status)
             and (include_archived or page.get("status") != "archived")
             and (surface == "all" or str(page.get("surface") or WIKI_SURFACE).lower() == surface)
@@ -1032,7 +1044,7 @@ def list_pages(*, query: str = "", surface: str = "all", status: str = "all", li
             ),
             reverse=True,
         )
-        return pages[:limit]
+        return pages[:limit] if shared else deepcopy(pages[:limit])
 
     all_records = _wiki_records()
     records = all_records if include_archived else [row for row in all_records if not _record_is_archived(row)]
@@ -1676,7 +1688,7 @@ def _lint_relational_issues(pages: list[dict]) -> list[dict]:
 
 def lint_pages(pages: list[dict] | None = None) -> dict:
     if pages is None:
-        pages = _all_wiki_pages()
+        pages = _read_only(_all_wiki_pages)
     result = collect_lint(pages, captured_at=_now())
     issues = result["issues"]
     _append_wiki_log(

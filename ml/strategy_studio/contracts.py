@@ -159,6 +159,9 @@ class DataStamp:
         object.__setattr__(self, "volume", _nonnegative_number(self.volume, "volume", optional=True))
         object.__setattr__(self, "metadata", _mapping_copy(self.metadata, "metadata"))
 
+    def __deepcopy__(self, memo: dict[int, Any]) -> "DataStamp":
+        return self
+
 
 @dataclass(frozen=True, slots=True)
 class DataSnapshot:
@@ -197,6 +200,11 @@ class DataSnapshot:
         object.__setattr__(self, "freshness", _mapping_copy(self.freshness, "freshness"))
         supplied_id = _optional_text(self.snapshot_id, "snapshot_id")
         object.__setattr__(self, "snapshot_id", supplied_id or _snapshot_id(stamps, self.raw_ref, self.quality))
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "DataSnapshot":
+        # pandas 는 연산마다 frame.attrs 를 deepcopy 한다. 봉 하나당 스탬프 하나를 쥔 스냅샷을
+        # 그때마다 복제하면 10년치 일봉에서 연산 한 번이 0.06초가 되어 메타 배분 계산이 3분 걸렸다.
+        return self
 
     @property
     def symbols(self) -> list[str]:

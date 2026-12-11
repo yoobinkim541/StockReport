@@ -152,8 +152,8 @@ def _management_section(proposals: list[dict]) -> None:
     _pipeline_health_panel()
     _retrieval_telemetry_panel()
 
-    pages_all, search_health, lint = wiki_browser._cached_wiki_snapshot()
-    health = build_wiki_health_model(pages_all, search_health=search_health, lint=lint)
+    _, search_health, lint, normalized = wiki_browser._wiki_snapshot()
+    health = build_wiki_health_model(normalized, search_health=search_health, lint=lint)
 
     surface_counts = health.get("surface_counts") or {}
     if surface_counts:
