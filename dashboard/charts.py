@@ -193,13 +193,8 @@ def _logr(lo, hi):
     return [math.log10(lo), math.log10(hi)] if hi > 0 else [lo, hi]
 
 
-def _log_fixup_price_shapes(fig) -> None:
-    """로그축 보정 — 가격 패널 도형·주석의 y 를 log10 으로 변환 (in-place).
-
-    plotly 규약: 로그축의 shape/annotation y 는 log10(값)로 줘야 정위치(주석 docstring
-    "you must take the log of your desired range"). 트레이스는 raw 값이라 무관 —
-    이 함수는 avg_cost·최고저 콜아웃·현재가선·추세선 라벨 등 어느 헬퍼가 넣었든
-    가격축 도형/주석만 골라 일괄 변환한다. 서브패널(y2·y3…)·paper 참조는 건드리지 않음.
+def _log_fixup_price_annotations(fig) -> None:
+    """Plotly 로그축에서 range·주석은 log10, 도형·트레이스는 원가격을 사용한다.
 
     **yref 판별 함정**: `add_annotation(row/col 없이)` 는 yref 가 None 으로 남고
     plotly.js 가 렌더 시 첫 y축(=가격 패널)으로 coerce 한다 — 추세선/채널 라벨(전 구성)과
@@ -215,12 +210,6 @@ def _log_fixup_price_shapes(fig) -> None:
             return v
         return math.log10(v) if v > 0 else v
 
-    for sh in (fig.layout.shapes or []):
-        if getattr(sh, "yref", None) in (None, "y"):
-            if sh.y0 is not None:
-                sh.y0 = _lg(sh.y0)
-            if sh.y1 is not None:
-                sh.y1 = _lg(sh.y1)
     for an in (fig.layout.annotations or []):
         if getattr(an, "yref", None) in (None, "y") and an.y is not None:
             an.y = _lg(an.y)
@@ -1555,7 +1544,7 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
     if log_scale:                          # 가격 패널만 로그 — 서브패널(RSI·MACD 등)은 선형 유지
         fig.update_yaxes(type="log", row=1 if panes > 1 else None,
                          col=1 if panes > 1 else None)
-        _log_fixup_price_shapes(fig)       # 가격축 도형·주석 y → log10 (plotly 규약)
+        _log_fixup_price_annotations(fig)
     _t(fig)
     if even_candle_axis:
         _use_even_candle_axis(fig, hist.index)

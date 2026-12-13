@@ -1,12 +1,13 @@
 """차트 풀뷰 — 전체화면 풀사이즈 차트 (종목분석과 동일 컨트롤·컴포넌트 공용).
 
-봉/기간/라인·캔들/📐 지표/⇄ 비교 전부 `ticker._price_chart` 그대로 — 차트 iframe 은 창의 남은
-높이를 채우고(frame_fit) 그리기 도구는 왼쪽 독. ↙ 종목 분석으로 복귀.
+봉·기간·차트 종류·지표·비교는 `ticker._price_chart`와 공유한다.
+풀뷰에서는 종목을 바로 전환할 수 있고 차트가 창의 남은 높이를 채운다.
 """
 from __future__ import annotations
 
 import os
 import sys
+from html import escape
 
 import streamlit as st
 
@@ -67,6 +68,20 @@ def _fmt_header_delta(ticker: str, delta: float | None, prev: float | None) -> s
     return f"{sign}${mag:,.2f} ({pct})"
 
 
+def _switch_symbol() -> None:
+    query = st.session_state["_chart_search"].strip()
+    if not query:
+        return
+    symbol = ticker_names.normalize_input(query)
+    if not symbol:
+        st.toast("종목명이나 종목 코드를 확인해 주세요.")
+        return
+    if symbol != st.session_state.get("ticker"):
+        st.session_state["ticker"] = symbol
+        st.session_state["_chart_replay_playing"] = False
+    st.session_state["_chart_search"] = ""
+
+
 def render():
     # 진짜 전체화면 — 사이드바·하단 마퀴·상단 헤더 숨김 + 여백 최소화. 머리줄은 한 줄
     # (복귀·종목/가격·워크스페이스·자동 갱신)로 묶고, 차트 iframe 이 창 남은 높이를 채운다
@@ -77,14 +92,37 @@ def render():
       .stMainBlockContainer { padding: 0.5rem 1rem 0 !important; max-width: 100% !important; }
       .stMainBlockContainer [data-testid="stVerticalBlock"] { gap: 0.5rem; }
       .tn-tape { display: none !important; }
+      .st-key-price_header [data-testid=stHorizontalBlock] {
+        display:grid; grid-template-columns:max-content minmax(0,1fr) minmax(145px,15%) max-content;
+        align-items:center; gap:12px;
+      }
+      .st-key-price_header [data-testid=stColumn] {width:100%!important; min-width:0!important}
+      .st-key-price_header div:has(> .tn-chart-quote) {margin-bottom:0!important}
+      .tn-chart-quote {display:flex; align-items:baseline; gap:6px 12px; flex-wrap:wrap;
+        font-variant-numeric:tabular-nums; line-height:1.3}
+      .tn-chart-quote b {font-size:1.06rem}
+      .tn-chart-quote strong {font-size:1.18rem}
+      .tn-chart-quote small {font-size:.78rem; opacity:.7}
+      @media(max-width:850px) {
+        .st-key-price_header [data-testid=stHorizontalBlock] {grid-template-columns:auto 1fr auto; gap:6px}
+        .st-key-price_header [data-testid=stColumn]:nth-child(2) {grid-row:2; grid-column:1/-1}
+        .tn-chart-quote {gap:4px 8px}
+        .tn-chart-quote b, .tn-chart-quote strong {font-size:.97rem}
+      }
     </style>""", unsafe_allow_html=True)
     t = _active_ticker()
-    cback, ctitle, cws, clive = st.columns([0.9, 4.2, 1.15, 1.25], vertical_alignment="center")
-    if cback.button("↙ 종목 분석", key="_chart_page_back",
-                    help="사이드바가 숨겨져 있어도 종목 분석으로 돌아갑니다"):
+    with st.container(key="price_header"):
+        cback, ctitle, csearch, cview = st.columns(4, vertical_alignment="center")
+    if cback.button("종목 분석", icon=":material/arrow_back:", key="_chart_page_back"):
         ui_actions.open_ticker(t)
-    workspace_mode = cws.toggle("워크스페이스", value=False, key="_chart_workspace_mode",
-                                help="저장형 멀티차트 작업공간으로 보기")
+    csearch.text_input("종목 전환", placeholder="종목명 또는 코드", key="_chart_search",
+                       disabled=st.session_state.get("_chart_workspace_mode", False),
+                       label_visibility="collapsed", on_change=_switch_symbol, icon=":material/search:")
+    with cview.popover("보기", icon=":material/tune:"):
+        workspace_mode = st.toggle("워크스페이스", key="_chart_workspace_mode",
+                                   help="저장한 멀티차트 작업공간으로 보기")
+        live = st.toggle("자동 갱신", key="_chart_live", disabled=workspace_mode,
+                         help="8초마다 마지막 봉과 현재가를 갱신합니다. 차트 위치와 그림은 유지됩니다.")
     if workspace_mode:
         chart_workspace_ui.render_chart_workspace(st.session_state.get("_cw_workspace"))
         return
@@ -101,18 +139,14 @@ def render():
     chg = (price - prev) if (price is not None and prev) else None
     col = theme.MUTED if _is_flat(chg, prev) else (theme.UP if (chg or 0) >= 0 else theme.DOWN)
     ctitle.markdown(
-        f'<div style="display:flex;gap:12px;align-items:baseline;flex-wrap:wrap">'
-        f'<b style="font-size:1.15rem">{ticker_names.label(t)}</b>'
-        f'<span style="font-size:1rem;font-weight:700;font-variant-numeric:tabular-nums">'
-        f'{_fmt_header_price(t, price)}</span>'
+        f'<div class="tn-chart-quote"><b>{escape(ticker_names.label(t))}</b>'
+        f'<strong>{_fmt_header_price(t, price)}</strong>'
         f'<span style="color:{col};font-size:0.88rem">'
         f'{_fmt_header_delta(t, chg, prev)}</span>'
-        f'<span style="color:{theme.MUTED};font-size:0.75rem">'
-        f'{"⚡ 실시간 시세" if rq and rq.get("price") else "지연 종가"}</span></div>',
+        f'<small>{"실시간" if rq and rq.get("price") else "지연 종가"}'
+        f'{" · 자동 갱신" if live else ""}</small></div>',
         unsafe_allow_html=True)
     pos = data.holding_position(t)
-    live = clive.toggle("자동 갱신", key="_chart_live",
-                        help="8초마다 실시간가로 마지막 봉·현재가 갱신 — 보던 위치·드로잉 유지")
     _chart = (ticker_pg._price_chart_replay if st.session_state.get("_chart_replay_playing")
               else (ticker_pg._price_chart_live if live else ticker_pg._price_chart_frag))
     _chart(t, hist, pos.get("avg_price_usd") if pos else None,

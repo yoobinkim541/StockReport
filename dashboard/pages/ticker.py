@@ -874,6 +874,42 @@ def _macro_sections(ticker, hist):
     st.caption("표시·참고용 — 상관은 국면에 따라 변하며 인과가 아님 · 주문 집행 없음")
 
 
+_CHART_CONTROLS = """
+<style>
+.st-key-price_controls {container-type:inline-size}
+.st-key-price_controls [data-testid=stHorizontalBlock]:has(> [data-testid=stColumn]) {
+    display:grid; grid-template-columns:max-content minmax(132px,190px) auto 1fr max-content auto;
+    gap:10px; align-items:center;
+}
+.st-key-price_controls [data-testid=stColumn] {width:100%!important; min-width:0!important}
+.st-key-price_controls [data-testid=stButtonGroup] {flex-wrap:nowrap; overflow-x:auto}
+.st-key-price_controls [data-testid=stButtonGroup] button {min-width:0; padding-inline:11px}
+.st-key-price_controls button p {white-space:nowrap}
+@container (max-width:1100px) {
+    .st-key-price_controls [data-testid=stHorizontalBlock]:has(> [data-testid=stColumn]) {grid-template-columns:1fr auto auto auto}
+    .st-key-price_controls [data-testid=stColumn]:first-child {grid-column:1/3}
+    .st-key-price_controls [data-testid=stColumn]:nth-child(5) {grid-row:1; grid-column:3/5}
+}
+@container (max-width:720px) {
+    .st-key-price_controls [data-testid=stHorizontalBlock]:has(> [data-testid=stColumn]) {grid-template-columns:1fr auto auto; gap:5px}
+    .st-key-price_controls [data-testid=stColumn]:first-child {grid-column:1/-1}
+    .st-key-price_controls [data-testid=stColumn]:nth-child(5) {grid-row:2; grid-column:1/3}
+    .st-key-price_controls [data-testid=stColumn]:nth-child(6) {grid-row:2; grid-column:3}
+    .st-key-price_controls [data-testid=stButtonGroup] button {padding-inline:7px}
+}
+</style>
+"""
+
+
+def _toggle_compare() -> None:
+    st.session_state["_cmp_panel_open"] = not st.session_state.get("_cmp_panel_open", False)
+
+
+def _indicator_preset(tf: str, top: list[str], bottom: list[str]) -> None:
+    st.session_state[f"_top_{tf}"] = top
+    st.session_state[f"_bot_{tf}"] = bottom
+
+
 def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
                  live: bool = False):
     """가격 차트 — 봉·기간·라인/캔들·지표·비교 컨트롤 (풀뷰 페이지와 공용 컴포넌트).
@@ -883,9 +919,9 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
     패치 (html 바이트 안정 = 8초 재실행이 iframe 을 재마운트하지 않음).
     """
     # 컨트롤 한 줄 — 봉 | 라인/캔들 | 지표 | 비교 | 기간 | ⛶ (풀뷰는 리플레이 토글) (좁은 화면은 자동 줄바꿈)
-    ctf, ckind, c3, c4, cper, cfull = st.columns(
-        [1.65, 0.62, 0.44, 0.56, 1.36, 0.62 if fullscreen else 0.32], vertical_alignment="center",
-    )
+    st.html(_CHART_CONTROLS)
+    with st.container(key="price_controls"):
+        ctf, ckind, c3, c4, cper, cfull = st.columns(6, vertical_alignment="center")
     if not fullscreen:   # 풀뷰는 상단 '↙ 종목 분석' 이 복귀 — 이 칸은 리플레이 토글 자리
         if cfull.button(":material/fullscreen:", key="_chart_fullbtn", help="전체화면 풀차트 — 모든 컨트롤 그대로"):
             pg = st.session_state.get("_chart_page")
@@ -919,16 +955,12 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
     if tf == "5m":
         period = "전체"
         cper.caption(_TF_SPAN["5m"])
-    elif tf in {"1h", "2h", "4h"}:
+    else:
         period = cper.segmented_control(
             "기간", period_options, default=period_default,
+            format_func={"3mo": "3개월", "6mo": "6개월", "1y": "1년", "5y": "5년", "전체": "전체"}.__getitem__,
             label_visibility="collapsed", key=period_key,
         ) or period_default
-    else:
-        period = cper.radio(
-            "기간", period_options, index=period_options.index(period_default),
-            horizontal=True, label_visibility="collapsed", key=period_key,
-        )
     view_days = {"3mo": 90, "6mo": 180, "1y": 365, "5y": 1825, "전체": None}[period]
     chart_params = {}
     if kind in {"renko", "kagi"}:
@@ -953,16 +985,26 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
         if not auto_size:
             chart_params["range_size"] = range_size
     cmp_active = _compare_state(ticker)
-    cmp_label = f"⇄ 비교 {len(cmp_active)}" if cmp_active else "⇄ 비교"
-    if c4.button(cmp_label, key="_cmp_toggle", width="stretch",
-                 help="비교 종목 검색·삭제·빠른 추가"):
-        st.session_state["_cmp_panel_open"] = not st.session_state.get("_cmp_panel_open", False)
+    cmp_label = f"비교 {len(cmp_active)}" if cmp_active else "비교"
+    c4.button(cmp_label, key="_cmp_toggle", icon=":material/compare_arrows:", on_click=_toggle_compare,
+              type="primary" if cmp_active or st.session_state.get("_cmp_panel_open") else "secondary",
+              help="비교 종목 검색·삭제·빠른 추가")
     if st.session_state.get("_cmp_panel_open", False):
         cmp_tickers, pr_mode = _compare_controls(ticker, tf, tf_label)
     else:
         cmp_tickers, pr_mode = cmp_active, False
-    with c3.popover("📐 지표"):
-        st.markdown("**상단 지표** — 가격 차트 오버레이")
+    with c3.popover("지표", icon=":material/show_chart:"):
+        st.markdown("**빠른 설정**")
+        with st.container(horizontal=True, gap="small"):
+            for name, overlays, panels in (
+                ("가격만", [], []),
+                ("기본", ["이동평균선"], ["거래량", "RSI"]),
+                ("추세", ["지수이평(EMA)"], ["거래량", "MACD"]),
+                ("변동성", ["볼린저 밴드"], ["RSI", "%b"]),
+            ):
+                st.button(name, key=f"_preset_{tf}_{name}", on_click=_indicator_preset,
+                          args=(tf, overlays, panels))
+        st.markdown("**상단 지표**")
         top = st.pills("상단 지표", _TOP_INDS, selection_mode="multi",
                        default=["이동평균선"], key=f"_top_{tf}",
                        label_visibility="collapsed") or []
@@ -990,12 +1032,11 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
         _ev_opts = (["뉴스 N"] if ticker_names.is_macro(ticker)
                     else ["실적 E", "배당 D", "뉴스 N", "진입존 🎯"])
         _ev_def = [] if ticker_names.is_macro(ticker) else ["실적 E", "배당 D"]
-        st.markdown("**이벤트 마커** — " + ("뉴스 오버레이" if ticker_names.is_macro(ticker)
-                                          else "실적·배당·뉴스·진입존 오버레이 (이 프로젝트 데이터)"))
+        st.markdown("**이벤트 마커**")
         ev_sel = st.pills("이벤트", _ev_opts, selection_mode="multi", default=_ev_def,
                           key=f"_ev_{tf}_{'macro' if ticker_names.is_macro(ticker) else 'eq'}",
                           label_visibility="collapsed") or []
-        st.markdown("**하단 지표** — 서브 패널")
+        st.markdown("**하단 지표**")
         bottom = st.pills("하단 지표", ["거래량", "RSI", "RSI 다이버전스", "MACD", "스토캐스틱",
                                      "Aroon", "%b", "PVT", "분기 EPS", "펀더멘털"],
                           selection_mode="multi",
@@ -1204,6 +1245,16 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
     h = int(fig.layout.height or 420)
     _scale = "pct" if compare else ("log" if use_log else "lin")
     _sk = f"{ticker}:{render_tf}:{_scale}:{kind}"
+    # Date-based charts share price annotations. Synthetic sequences have
+    # independent bar indices; never overlay them on a time or percentage axis.
+    drawing_scope = "pct" if compare else "price"
+    if sequence_chart:
+        import hashlib
+        import json
+        config = json.dumps([chart_params, period, session_policy], sort_keys=True)
+        digest = hashlib.sha256(config.encode()).hexdigest()[:12]
+        drawing_scope = f"sequence-{render_tf}-{kind}-{digest}"
+    drawing_key = f"{ticker.upper()}:{drawing_scope}"
     _advanced_overlays = bool(
         set(top) & {"매물대", "자동 추세선·채널", "프랙탈", "파라볼릭 SAR", "일목균형표"}
     ) or bool(zones)
@@ -1219,18 +1270,21 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
         store_key=_sk,
         live=_client_rt,
         light=theme.is_light(),
-        force_plotly=bool(legacy),
+        force_plotly=bool(legacy or fullscreen or st.session_state.get("_draw_dense")),
         fit_viewport=fullscreen,
     )
     if not fullscreen:   # 풀뷰는 차트가 화면을 채워야 해 진단 접이식을 뺀다
         with st.expander("차트 상태", expanded=False):
             st.caption(prepared.status)
     if prepared.decision.backend == "canvas":
+        if st.button("그리기 및 저장한 선 보기", key="_chart_show_drawings", icon=":material/draw:"):
+            st.session_state["_draw_dense"] = True
+            _rerun_chart_fragment()
         st.iframe(prepared.html, height=prepared.component_height)
         if _client_rt:
             _rtp = (cached.realtime_quote(ticker) or {}).get("price")
             st.iframe(plotly_embed.realtime_feed_html(_sk, _rtp), height=1)
-    elif legacy or sequence_chart:
+    elif legacy:
         try:
             event = st.plotly_chart(
                 fig, width="stretch", config=charts.PAN_DRAW_CFG,
@@ -1243,13 +1297,22 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
         #  분기의 realtime_feed_html 호출이 UnboundLocalError 로 죽었다: ruff F823)
         _bj = (plotly_embed.compare_bounds_json(df, compare, view_days)
                if compare else None)                   # 비교 모드 — % 프레임으로 y 맞춤
-        # 드로잉 영속화 키 — 좌표계가 다른 조합(스케일·HA)은 분리 버킷
+        from dashboard import chart_drawing_bridge
+
+        chart_drawing_bridge.render(drawing_key)
+        chart_frame = rendered.frame
+        if sequence_chart:
+            # Multiple bricks may share a source bar. Disambiguate them in
+            # sequence order while keeping their source dates for the readout.
+            chart_frame = chart_frame.set_index("SourceTimestamp")
+            starts = chart_frame.index
+            chart_frame.index = starts + pd.to_timedelta(chart_frame.groupby(level=0).cumcount(), unit="ms")
         st.iframe(
             plotly_embed.pannable_chart_html(
-                fig, df, height=h, view_days=view_days,
+                fig, chart_frame, height=h, view_days=None if sequence_chart else view_days,
                 vol_axis="yaxis2" if show_vol else None, bounds_json=_bj,
                 fit_viewport=fullscreen, pct_mode=bool(compare), y_log=use_log,
-                store_key=_sk, dock=fullscreen, live=_client_rt,
+                store_key=_sk, shared_key=drawing_key, dock=fullscreen, live=_client_rt,
                 order_patch_url=replay_context["order_patch_url"],
                 replay_revision=replay_context["revision"],
                 light=theme.is_light()),
@@ -1264,10 +1327,10 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
         return
     if prepared.decision.backend == "canvas":
         st.caption("드래그 이동 · 휠 확대")
-    elif legacy or sequence_chart:
-        st.caption("드래그 이동 · 휠 확대 · 이 경로의 그리기는 저장되지 않습니다")
+    elif legacy:
+        st.caption("구형 렌더러에서는 그리기가 저장되지 않습니다. 지표 설정에서 구형 렌더러를 끄세요.")
     else:
-        st.caption("드래그 이동 · 휠 확대 · 그리기는 차트 위 버튼")
+        st.caption("드래그 이동 · 휠 확대 · L 추세선 · C 평행 채널 · Esc 그리기 종료")
     selected = _selected_trade(event, trades or []) if legacy else None
     if selected:
         _trade_detail(selected)

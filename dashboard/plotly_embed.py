@@ -122,19 +122,39 @@ _TEMPLATE = r"""
           --e-xh:#6b7684; --e-bub:#2a3340; }
   #wrap.tn-light { --e-panel:#ffffff; --e-text:#191f28; --e-border:#e5e8eb; --e-muted:#6b7684;
                    --e-xh:#8b95a1; --e-bub:#f2f4f6; }
-  #tools { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:0 0 6px 2px;
-           font:12px Pretendard, -apple-system, sans-serif; }
+  body {margin:0}
+  #wrap {font:13px Pretendard, -apple-system, sans-serif; color:var(--e-text); --ink:#8abaff}
+  #wrap.tn-light {--ink:#145ebd}
+  #tools, #readout {display:flex; gap:4px; align-items:center; flex-wrap:wrap; margin-bottom:4px}
+  #readout {min-height:36px; border-bottom:1px solid var(--e-border); padding:0 4px 4px; flex-wrap:nowrap}
+  #ohlcbar, #tool-hint {overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums;
+    font-size:12px; margin-right:auto; color:var(--e-muted)}
+  #tool-hint {color:var(--ink)}
+  #tool-hint:empty, #tool-hint:not(:empty) + #ohlcbar, #wrap.compact #readout {display:none}
+  #save-status {font:inherit; font-size:12px; white-space:nowrap; color:var(--e-muted); padding:4px;
+    border:0; background:none; cursor:pointer}
+  #save-status:disabled {cursor:default}
+  #save-status:not(:disabled) {color:var(--ink); text-decoration:underline}
+  #wrap:not(.more) #tools .extra {display:none}
   /* 종목 화면 기본은 토스처럼 차트만. 그리기 버튼으로만 도구줄을 연다. 풀뷰(dock)는 좌측 독 유지. */
   #wrap:not(.dock):not(.show-tools) #tools { display:none; }
   #wrap.dock #bt-tools, #wrap.compact #bt-tools { display:none; }
-  #bt-tools.on, #wrap.show-tools #bt-tools { border-color:#3182f6; color:#3182f6; background:rgba(49,130,246,.10); }
-  .tbtn { box-sizing:border-box; background:var(--e-panel); color:var(--e-text); border:1px solid var(--e-border); border-radius:10px;
-          padding:4px 10px; font:12px Pretendard, -apple-system, sans-serif; cursor:pointer;
-          line-height:1.5; white-space:nowrap; }
-  .tbtn:hover { border-color:#3182f6; }
-  .tbtn.on { border-color:#3182f6; color:#3182f6; background:rgba(49,130,246,.10); }
+  .tbtn {box-sizing:border-box; background:transparent; color:var(--e-text); border:0; border-radius:8px;
+    min-height:32px; padding:4px 8px; font:inherit; cursor:pointer; white-space:nowrap}
+  .tbtn:disabled {color:var(--e-muted); opacity:.6; cursor:default}
+  .tbtn:hover:not(:disabled) {background:var(--e-bub)}
+  .tbtn:focus-visible, #save-status:focus-visible {outline:2px solid var(--ink); outline-offset:-2px}
+  .tbtn.on, #wrap.show-tools #bt-tools {color:var(--ink); background:rgba(49,130,246,.14)}
+  .tbtn kbd {float:right; font:12px ui-monospace,monospace; color:var(--e-muted); pointer-events:none}
+  .tbtn svg {width:16px; height:16px; vertical-align:middle; margin-right:8px; fill:none; stroke:currentColor;
+    stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; pointer-events:none}
+  #bt-clear:hover {color:#e56a70}
+  #stroke-color {width:24px; height:24px; background:none; border:0; padding:2px; cursor:pointer}
+  #stroke-color::-webkit-color-swatch {border:0; border-radius:4px}
+  #stroke-width {font-size:12px; background:var(--e-panel); color:var(--e-text); border:0; border-radius:6px; padding:4px}
+  #stroke-color:focus-visible, #stroke-width:focus-visible {outline:2px solid var(--ink)}
+  #replaybar select {background:var(--e-panel)}
   .tsep { width:1px; align-self:stretch; background:var(--e-border); margin:0 2px; }
-  #tool-hint { color:var(--e-muted); font-size:11px; margin-left:4px; }
   /* 좌측 도구 독 (풀뷰 — TradingView 배치) */
   #wrap.dock { display:grid; grid-template-columns:128px minmax(0, 1fr); gap:10px;
                align-items:start; width:100%; max-width:100%; overflow:hidden; }
@@ -144,11 +164,9 @@ _TEMPLATE = r"""
                       width:128px; min-width:0; max-width:128px; max-height:calc(100vh - 16px);
                       overflow-y:auto; overflow-x:hidden; margin:0; align-self:flex-start;
                       position:sticky; top:0; z-index:3; padding-right:2px; scrollbar-width:thin; }
-  #wrap.dock .tbtn { flex:0 0 auto; width:100%; min-width:0; padding:2px 7px; font-size:11.5px; line-height:1.35;
-                     border-radius:8px; overflow:hidden; text-overflow:ellipsis; }
-  #wrap.dock .tsep { width:auto; height:1px; margin:2px 0; }
-  #wrap.dock #tool-hint { margin:2px 0 0; white-space:normal; overflow-wrap:anywhere; }
-  #wrap.dock #ohlcbar { order:-1; margin:0 0 4px; white-space:normal; overflow:hidden; text-overflow:ellipsis; }
+  #wrap.dock #tools .tbtn {flex:0 0 auto; text-align:left; overflow:hidden; text-overflow:ellipsis}
+  #wrap.dock .tsep {width:auto; height:1px; flex-shrink:0; margin:4px 8px}
+  #wrap:not(.dock) kbd, #wrap.cmp kbd {display:none}
   #wrap.dock #chartcol { grid-column:2; min-width:0; width:100%; overflow:hidden; }
   #wrap.dock.cmp { display:block; overflow:visible; }
   #wrap.dock.cmp #tools { width:auto; max-width:none; max-height:none; flex-direction:row;
@@ -156,8 +174,6 @@ _TEMPLATE = r"""
                           position:static; padding-right:0; }
   #wrap.dock.cmp .tbtn { width:auto; flex:0 0 auto; }
   #wrap.dock.cmp .tsep { width:1px; height:auto; margin:0 2px; }
-  #wrap.dock.cmp #tool-hint { margin:2px 0 0; white-space:normal; overflow-wrap:anywhere; }
-  #wrap.dock.cmp #ohlcbar { order:99; margin-left:auto; margin-bottom:0; white-space:normal; }
   #wrap.dock.cmp #chartcol { grid-column:1; min-width:0; width:100%; overflow:hidden; }
   #wrap.dock.cmp #bt-avwap, #wrap.dock.cmp #bt-vprof { display:none; }
   #wrap.compact #tools, #wrap.compact #replaybar, #wrap.compact #detail { display:none !important; }
@@ -171,46 +187,62 @@ _TEMPLATE = r"""
                         flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden; margin:0 0 6px 0;
                         position:static; padding-right:0; }
     #wrap.dock .tbtn { width:auto; flex:0 0 auto; }
+    #wrap.dock.cmp #tools {flex-wrap:nowrap; overflow-x:auto}
+    #tools kbd {display:none}
+    #readout {flex-wrap:wrap}
+    #tool-hint, #ohlcbar {flex:1 0 100%; order:1; font-size:11px; min-height:16px}
+    #tool-hint {white-space:normal}
+    #save-status {margin-left:auto}
+    #wrap .tbtn {min-height:36px}
   }
 </style>
 <div id="wrap">
-<button id="bt-tools" class="tbtn" type="button" title="그리기 도구">그리기</button>
-<div id="tools">
-  <button id="bt-mag" class="tbtn on" title="그리기·편집 시 봉의 시가/고가/저가/종가에 착 붙음">자석</button>
-  <button id="bt-hline" class="tbtn" title="차트에 짧게 긋기 = 시작점 가격 수평선">─ 수평선</button>
-  <button id="bt-vline" class="tbtn" title="차트에 짧게 긋기 = 시작점 날짜 수직선">│ 수직선</button>
-  <button id="bt-cross" class="tbtn" title="차트에 짧게 긋기 = 시작점 크로스라인(수평+수직)">✚ 크로스</button>
-  <button id="bt-ray" class="tbtn" title="두 점을 긋면 오른쪽으로 무한 연장">↗ 레이</button>
-  <button id="bt-ext" class="tbtn" title="두 점을 긋면 양방향 무한 연장">⤢ 연장선</button>
+<div id="tools" role="group" aria-label="차트 그리기">
+  <button id="bt-pan" class="tbtn on" title="도구를 해제하고 차트 이동"><kbd>Esc</kbd><svg viewBox="0 0 20 20"><path d="M3 3l5 14 2-6 6-2z"/></svg>이동</button>
+  <button id="bt-mag" class="tbtn on" title="선의 끝점을 가까운 시가·고가·저가·종가에 맞춤"><kbd>M</kbd><svg viewBox="0 0 20 20"><path d="M3 4h4v7a3 3 0 0 0 6 0V4h4v7a7 7 0 0 1-14 0ZM3 8h4m6 0h4"/></svg>자석</button>
   <span class="tsep"></span>
-  <button id="bt-fib" class="tbtn" title="고점↔저점 긋기 = 되돌림 레벨 자동">피보나치</button>
-  <button id="bt-meas" class="tbtn" title="박스 드래그 = Δ가격·Δ%·봉수·기간">측정</button>
-  <button id="bt-long" class="tbtn" title="진입→목표 위로 박스 드래그 = 롱 포지션(RR 1:1 손절 자동 · 조정은 지우고 다시)">롱</button>
-  <button id="bt-short" class="tbtn" title="진입→목표 아래로 박스 드래그 = 숏 포지션(RR 1:1 손절 자동)">숏</button>
-  <button id="bt-text" class="tbtn" title="차트에 짧게 긋기 = 시작점에 텍스트 메모">메모</button>
+  <button id="bt-line" class="tbtn" title="두 점을 드래그로 연결"><kbd>L</kbd><svg viewBox="0 0 20 20"><path d="M5 14L15 6"/><circle cx="4" cy="15" r="2"/><circle cx="16" cy="5" r="2"/></svg>추세선</button>
+  <button id="bt-chan" class="tbtn" title="기준선을 그린 후 반대쪽에서 짧게 드래그"><kbd>C</kbd><svg viewBox="0 0 20 20"><path d="M2 11L16 3M4 17L18 9M4 13L16 6" /></svg>평행 채널</button>
+  <button id="bt-hline" class="tbtn" title="시작 가격에 수평선 표시"><kbd>H</kbd><svg viewBox="0 0 20 20"><path d="M2 10h6m4 0h6"/><circle cx="10" cy="10" r="2"/></svg>수평선</button>
+  <button id="bt-vline" class="tbtn" title="시작 날짜에 수직선 표시"><svg viewBox="0 0 20 20"><path d="M10 2v6m0 4v6"/><circle cx="10" cy="10" r="2"/></svg>수직선</button>
+  <button id="bt-reg" class="tbtn" title="구간을 드래그하면 종가 회귀선과 ±2σ 채널 표시"><svg viewBox="0 0 20 20"><path d="M2 15L18 5M4 9l8-5m-4 12 8-5"/></svg>회귀 채널</button>
+  <button id="bt-fib" class="tbtn" title="고점에서 저점까지 드래그해 되돌림 레벨 표시"><svg viewBox="0 0 20 20"><path d="M2 3h16M2 7h10M2 10h13M2 16h16"/></svg>피보나치</button>
+  <button id="bt-meas" class="tbtn" title="구간의 가격 변동과 기간 측정"><svg viewBox="0 0 20 20"><path d="M2 7h16v7H2zM6 7v3m4-3v3m4-3v3"/></svg>구간 측정</button>
+  <button id="bt-text" class="tbtn" title="메모를 남길 곳에서 짧게 드래그"><svg viewBox="0 0 20 20"><path d="M3 4h14m-7 0v12m-3 0h6"/></svg>메모</button>
+  <button id="bt-more" class="tbtn" aria-expanded="false"><svg viewBox="0 0 20 20"><path d="M3 10h1m5 0h1m5 0h1"/></svg>고급 도구</button>
+  <button id="bt-cross" class="tbtn extra" title="시작점의 수평선과 수직선">크로스</button>
+  <button id="bt-ray" class="tbtn extra" title="두 점을 연결해 오른쪽으로 연장">레이</button>
+  <button id="bt-ext" class="tbtn extra" title="두 점을 연결해 양쪽으로 연장">연장선</button>
+  <button id="bt-long" class="tbtn extra" title="진입가에서 목표가까지 위로 드래그">롱 포지션</button>
+  <button id="bt-short" class="tbtn extra" title="진입가에서 목표가까지 아래로 드래그">숏 포지션</button>
+  <button id="bt-avwap" class="tbtn extra" title="시작 봉부터 거래량 가중 평균가 표시">고정 VWAP</button>
+  <button id="bt-vprof" class="tbtn extra" title="구간별 거래량과 최대 거래 가격 표시">볼륨 프로필</button>
+  <button id="bt-fork" class="tbtn extra" title="기준선을 긋고 세 번째 점에서 드래그">피치포크</button>
+  <button id="bt-gann" class="tbtn extra" title="기준선의 1/8~8배 기울기로 표시">갠 팬</button>
+  <button id="bt-fibext" class="tbtn extra" title="파동을 그린 후 되돌림 끝에서 드래그">피보나치 확장</button>
+  <button id="bt-fibtz" class="tbtn extra" title="시작점부터 피보나치 봉 수 간격으로 표시">타임존</button>
+  <button id="bt-cycle" class="tbtn extra" title="드래그한 폭으로 수직선 반복">순환선</button>
+  <button id="bt-ell" class="tbtn extra" title="파동마다 짧게 드래그, 다시 누르면 완료">엘리엇</button>
+  <button id="bt-xabcd" class="tbtn extra" title="다섯 점에서 차례로 짧게 드래그">XABCD</button>
+  <button id="bt-sess" class="tbtn extra" title="최근 10세션 가격대별 거래량">세션 프로필</button>
   <span class="tsep"></span>
-  <button id="bt-reg" class="tbtn" title="구간을 박스로 드래그 = 종가 회귀 추세선 ±2σ 채널">회귀추세</button>
-  <button id="bt-avwap" class="tbtn" title="차트에 짧게 긋기 = 그 봉부터 고정(앵커드) VWAP">고정VWAP</button>
-  <button id="bt-vprof" class="tbtn" title="구간을 박스로 드래그 = 가격대별 거래량 프로필 + POC">볼륨프로필</button>
-  <span class="tsep"></span>
-  <button id="bt-chan" class="tbtn" title="① 기준선 긋기 ② 반대편에서 짧게 긋기 = 평행 채널">∥ 채널</button>
-  <button id="bt-fork" class="tbtn" title="① P0→P1 긋기 ② P2에서 짧게 긋기 = 앤드류스 피치포크">피치포크</button>
-  <button id="bt-gann" class="tbtn" title="1×1 기준선을 그으면 갠 팬(1/8~8배 레이 9개)">갠 팬</button>
-  <button id="bt-fibext" class="tbtn" title="① A→B 파동 긋기 ② C에서 짧게 긋기 = 피보나치 확장 레벨">𝐄 피보확장</button>
-  <button id="bt-fibtz" class="tbtn" title="짧게 긋기 = 앵커 봉부터 피보나치 봉수(1·2·3·5·8…) 수직선">타임존</button>
-  <button id="bt-cycle" class="tbtn" title="한 주기 폭을 그으면 등간격 순환 수직선 반복">순환선</button>
-  <button id="bt-ell" class="tbtn" title="점마다 짧게 긋기(1~5·A·B·C) · 버튼 재클릭=완료">엘리엇</button>
-  <button id="bt-xabcd" class="tbtn" title="점 5개 짧게 긋기(X·A·B·C·D) — 5점에서 자동 완료">◇ XABCD</button>
-  <button id="bt-sess" class="tbtn" title="최근 10세션 가격대별 거래량 (인트라데이 5분·1시간 전용)">세션VP</button>
-  <span class="tsep"></span>
-  <button id="bt-replay" class="tbtn" title="과거 시점으로 되감아 한 봉씩 재생 — 매매 연습 (미래 봉 가림)">리플레이</button>
-  <button id="bt-erase" class="tbtn" title="그린 도형을 클릭해 선택한 뒤 누르기(또는 Delete 키) = 그 도형만 제거">⌫ 선택 삭제</button>
-  <button id="bt-clear" class="tbtn" title="직접 그린 도형 전체 제거">지우기</button>
-  <span id="tool-hint"></span>
-  <span id="ohlcbar" style="margin-left:auto;font:11px 'JetBrains Mono', ui-monospace, monospace;
-        color:var(--e-muted);white-space:nowrap"></span>
+  <button id="bt-replay" class="tbtn" title="과거 시점으로 돌아가 한 봉씩 재생"><svg viewBox="0 0 20 20"><path d="M4 4v12M16 4L7 10l9 6z"/></svg>봉 재생</button>
+  <button id="bt-erase" class="tbtn" title="선택한 도형 삭제 (Delete)"><svg viewBox="0 0 20 20"><path d="M3 12l9-9 5 5-9 9H7zM7 8l5 5m-4 4h9"/></svg>선택 삭제</button>
+  <button id="bt-clear" class="tbtn" title="이 차트의 그리기 전체 삭제 · 실행 취소 가능"><svg viewBox="0 0 20 20"><path d="M3 5h14M8 3h4M5 5l1 12h8l1-12M9 9v5m2-5v5"/></svg>전체 삭제</button>
 </div>
 <div id="chartcol">
+<div id="readout">
+  <button id="bt-tools" class="tbtn" type="button" title="그리기 도구" aria-expanded="false">그리기</button>
+  <button id="bt-undo" class="tbtn" title="실행 취소 (Ctrl+Z)" disabled>취소</button>
+  <button id="bt-redo" class="tbtn" title="다시 실행 (Ctrl+Shift+Z)" disabled>다시 실행</button>
+  <input id="stroke-color" type="color" value="#f59e0b" aria-label="선 색상" title="추세선·채널·수평선 색상">
+  <select id="stroke-width" aria-label="선 두께" title="추세선·채널·수평선 두께">
+    <option value="1">1 px</option><option value="2" selected>2 px</option><option value="3">3 px</option>
+    <option value="4">4 px</option>
+  </select>
+  <span id="tool-hint" role="status"></span><span id="ohlcbar"></span>
+  <button id="save-status" disabled aria-live="polite"></button>
+</div>
 <div id="replaybar" style="display:none; gap:6px; align-items:center; margin:0 0 6px 2px;
      font:12px Pretendard, -apple-system, sans-serif; color:var(--e-text)">
   <button id="rp-back" class="tbtn" title="10봉 뒤로">⏮</button>
@@ -254,15 +286,23 @@ _TEMPLATE = r"""
   for (const index of compareTraceIndexes) {
     compareBaseY[index] = (fig.data[index].y || []).slice();
   }
-  const yLog = @@Y_LOG@@;                        // 로그 스케일 — 도형 y 좌표는 log10 공간
+  const yLog = @@Y_LOG@@;
   const categoryX = @@CATEGORY_X@@;              // 캔들 category 축 — index↔timestamp 변환 필요
   const crosshairKey = @@CROSSHAIR_KEY@@;        // 멀티 iframe 크로스헤어 동기화 키
   const rangeSyncKey = @@RANGE_SYNC_KEY@@;       // 멀티 iframe 보이는 시간 범위 동기화 키
   const chartNonce = Math.random().toString(36).slice(2);
   const toolsBtn = document.getElementById("bt-tools");
-  if (toolsBtn) toolsBtn.addEventListener("click", () => {
-    document.getElementById("wrap").classList.toggle("show-tools");
-  });
+  function toggleGroup(button, name) {
+    const active = document.getElementById("wrap").classList.toggle(name);
+    button.setAttribute("aria-expanded", String(active));
+    if (fitVH) {
+      const height = vhFit();
+      if (gd.layout.height !== height) Plotly.relayout(gd, {height});
+    }
+  }
+  if (toolsBtn) toolsBtn.addEventListener("click", () => toggleGroup(toolsBtn, "show-tools"));
+  const moreBtn = document.getElementById("bt-more");
+  moreBtn.onclick = () => toggleGroup(moreBtn, "more");
   if (@@COMPACT@@) document.getElementById("wrap").classList.add("compact");
   if (@@DOCK@@) {
     const wrap = document.getElementById("wrap");
@@ -282,20 +322,37 @@ _TEMPLATE = r"""
     return h;
   }
   fig.layout.height = fitVH ? vhFit() : @@HEIGHT@@;
-  if (fitVH) {
-    try {
-      let vhTimer = 0;
-      window.parent.addEventListener("resize", () => {
-        clearTimeout(vhTimer);
-        vhTimer = setTimeout(() => {
-          const h = vhFit();
-          if (gd.layout && gd.layout.height === h) return;
-          guard++;
-          Plotly.relayout(gd, {height: h}).then(() => { unguard(); });
-        }, 120);
+  function watchChartSize() {
+    if (!window.ResizeObserver) return;
+    // Plotly freezes the measured width after an explicit height relayout.
+    // Observe the container, not the SVG: the dock folds when a tablet rotates.
+    let raf;
+    const fit = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = null;
+        const width = gd.clientWidth, height = fitVH ? vhFit() : @@HEIGHT@@;
+        if (!width || (gd._fullLayout.width === width && gd._fullLayout.height === height)) return;
+        const update = {width, height};
+        if (categoryX) {
+          for (const key of Object.keys(gd.layout)) {
+            if (key.startsWith("xaxis")) update[key+".nticks"] = tickCount(width);
+          }
+        }
+        guard++;
+        Plotly.relayout(gd, update).then(unguard);
       });
-    } catch (e) {}
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(document.getElementById("chartcol"));
+    if (fitVH) window.parent.addEventListener("resize", fit);
+    window.addEventListener("pagehide", () => {
+      observer.disconnect();
+      if (fitVH) window.parent.removeEventListener("resize", fit);
+      if (raf) cancelAnimationFrame(raf);
+    }, {once:true});
   }
+  const tickCount = width => Math.max(2, Math.min(12, Math.floor(width / 112)));
   // category 축 눈금은 원본 타임스탬프 문자열("2025-11-25T00:00-05:00")이 그대로 찍혀 세로로
   // 130px 넘게 차트를 잡아먹었다(실측 풀뷰) — 자동 눈금 선택은 그대로 두고 표시만 짧게 별칭.
   // 규칙은 charts._category_tick_alias 와 같다(fig_json 이 날짜를 다시 써서 서버 별칭은 키가 안 맞음).
@@ -316,7 +373,7 @@ _TEMPLATE = r"""
           : (monthly ? s.slice(0, 7) : s.slice(0, 10));
       }
       ax.labelalias = alias;
-      ax.nticks = Math.max(4, Math.min(12, Math.round(window.innerWidth / 130)));   // 기본은 거의 봉마다 눈금 → 세로 회전
+      ax.nticks = tickCount(gd.clientWidth || window.innerWidth);
     }
   }
   // y축은 전부 프로그램 제어(자동 맞춤) — 사용자 팬이 y를 끌지 않게 고정해
@@ -635,7 +692,7 @@ _TEMPLATE = r"""
     saveView(rawXr);                             // 뷰 위치 유지(60s 규칙) — 원문 저장
     const upd = {};
     callouts(x0, x1, upd);                       // 무거운 주석 갱신은 여기서만
-    if (hoverOff) { upd["hovermode"] = hoverMode; hoverOff = false; }
+    if (hoverOff) { upd["hovermode"] = tool ? false : hoverMode; hoverOff = false; }
     if (Object.keys(upd).length) {
       guard++;
       Plotly.relayout(gd, upd).then(() => { unguard(); });
@@ -825,25 +882,44 @@ _TEMPLATE = r"""
       ohlcEl.textContent = (b[1] >= 0 ? "+" : "") + (+b[1]).toFixed(2) + "%";
       return;
     }
+    const date = categoryX && fig.layout.xaxis.categoryarray?.[idx];
+    const stamp = typeof date === "string" ? date.slice(0, 10) : new Date(b[0]).toISOString().slice(0, 10);
     const prevC = idx > 0 ? bounds[idx - 1][5] : b[4];
     const chg = prevC ? ((b[5] / prevC - 1) * 100) : 0;
     const col = b[5] >= b[4] ? "#f04452" : "#3182f6";
     const vol = b[3] >= 1e6 ? (b[3] / 1e6).toFixed(1) + "M" : Math.round(b[3]).toLocaleString();
-    ohlcEl.innerHTML = `시 ${f(b[4])} 고 ${f(b[2])} 저 ${f(b[1])} ` +
+    ohlcEl.innerHTML = `${stamp} · 시 ${f(b[4])} 고 ${f(b[2])} 저 ${f(b[1])} ` +
       `종 <b style="color:${col}">${f(b[5])}</b> ` +
       `<span style="color:${col}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</span> · ${vol}`;
   }
   if (bounds.length) ohlcReadout(bounds[bounds.length - 1][0]);   // 기본 = 마지막 봉
 
   // ══ 드로잉 도구 — 🧲 자석 스냅 · 수평선 · 피보나치 · 측정 · 지우기 ══════════
-  let magnet = true, tool = null;                // tool: null | 'hline' | 'fib' | 'meas'
+  let magnet = true, tool = null;
+  const colorPicker = document.getElementById("stroke-color");
+  const widthPicker = document.getElementById("stroke-width");
+  function stroke(dash) {
+    const color = colorPicker.value || "#f59e0b", width = Number(widthPicker.value) || 2;
+    return {color, width:dash === "dot" ? Math.max(1,width/2) : width, dash:dash || "solid"};
+  }
 
-  // ── 드로잉 영속화 — localStorage (키=티커:봉:스케일 · 서버 도형 이후만 저장) ──
-  const storeKey = @@STORE_KEY@@;                // null 이면 영속화 없음 (구형/테스트)
+  // View position is per chart; drawings follow the instrument, not the viewport.
+  const storeKey = @@STORE_KEY@@;
+  const sharedKey = @@SHARED_KEY@@;
+  const localKey = "tndraw:" + (sharedKey || storeKey);
   const drawingSyncUrl = @@DRAWING_SYNC_URL@@;    // 선택: Agent Console 서버 스냅샷 API
   const orderPatchUrl = @@ORDER_PATCH_URL@@;       // replay session orders base endpoint
   let replayRevision = @@REPLAY_REVISION@@;        // optimistic revision for typed price patches
-  let saveTimer = null;
+  const saveStatus = document.getElementById("save-status");
+  const undo = document.getElementById("bt-undo"), redo = document.getElementById("bt-redo");
+  const past = [], future = [];
+  let current;
+  let loading = !!sharedKey, edited = false, inflight = null, queued = null, deadline;
+  function status(text, retry = null) {
+    saveStatus.textContent = text;
+    saveStatus.disabled = !retry;
+    saveStatus.onclick = retry;
+  }
   function normalizeDrawingDoc(d) {
     if (!d || d.v !== 1 || !Array.isArray(d.shapes) || !Array.isArray(d.anns)) return null;
     if (!Array.isArray(d.vwaps)) d.vwaps = [];
@@ -868,36 +944,152 @@ _TEMPLATE = r"""
       }).catch(() => {});
     } catch (e) {}
   }
-  function saveDrawings() {
-    if (!storeKey) return;
-    try {
-      const shapes = (gd.layout.shapes || []).slice(baseShapeCount)
-        .filter((s) => (s.name || "") !== "replay-curtain");   // 리플레이 커튼은 일시 상태
-      const anns = (gd.layout.annotations || []).filter(
-        (a) => String(a.name || "").startsWith("tool-"));
-      const k = "tndraw:" + storeKey;
-      if (!shapes.length && !anns.length && !vwapAnchors.length) {
-        localStorage.removeItem(k);
-        uploadServerDrawings({v: 1, shapes: [], anns: [], vwaps: []});
-        return;
+  // Plotly emits fractional candle *indices*, not epoch milliseconds. Interpolate
+  // between actual bar times in both directions so changing the period or the
+  // interval doesn't move drawings to the first candle or to a different date.
+  function toMs(x) {
+    if (typeof x !== "number") return Date.parse(x);
+    if (!categoryX || bounds.length < 2 || Math.abs(x) >= 1e10) return x;
+    const i = Math.max(0, Math.min(bounds.length - 2, Math.floor(x)));
+    return Math.round(bounds[i][0] + (x-i) * (bounds[i+1][0]-bounds[i][0]));
+  }
+  function drawingX(ms) {
+    if (!categoryX) return new Date(ms).toISOString();
+    if (bounds.length < 2) return 0;
+    const i = Math.max(1, Math.min(bounds.length - 1, lowerBound(ms)));
+    return i - 1 + (ms - bounds[i-1][0]) / (bounds[i][0] - bounds[i-1][0]);
+  }
+  function coordinates(item, writing) {
+    const out = {...item};
+    if (!item.xref || /^x\d*$/.test(item.xref)) {
+      for (const key of ["x0", "x1", "x"]) {
+        if (item[key] == null) continue;
+        const ms = toMs(item[key]);
+        if (Number.isFinite(ms)) out[key] = writing ? new Date(ms).toISOString() : drawingX(ms);
       }
-      // vwaps = ⚓ 앵커(ms)만 저장 — 트레이스는 로드 시 bounds 로 재계산 (v1 하위호환)
-      const doc = {v: 1, shapes: shapes, anns: anns, vwaps: vwapAnchors.slice()};
-      localStorage.setItem(k, JSON.stringify(doc));
+    }
+    if (yLog && (!item.yref || item.yref === "y") && Number.isFinite(item.y))
+      out.y = writing ? fromY(item.y) : toY(item.y);
+    return out;
+  }
+  function drawingDoc() {
+    const shapes = (gd.layout.shapes || []).slice(baseShapeCount)
+      .filter(s => s.name !== "replay-curtain").map(s => coordinates(s, true));
+    const anns = (gd.layout.annotations || []).filter(a => String(a.name || "").startsWith("tool-"))
+      .map(a => coordinates(a, true));
+    return {v:1, shapes, anns, vwaps:vwapAnchors.slice(), coordinates:"time-price"};
+  }
+  function localWrite(doc, unsent = false) {
+    if (!storeKey) return false;
+    try {
+      if (doc.shapes.length || doc.anns.length || doc.vwaps.length || sharedKey)
+        localStorage.setItem(localKey, JSON.stringify(unsent ? {...doc, unsent:true} : doc));
+      else localStorage.removeItem(localKey);
+      return true;
+    } catch (_) { return false; }
+  }
+  function request(op, doc) {
+    const requestId = chartNonce + ":" + Math.random().toString(36).slice(2);
+    if (op === "save") inflight = requestId;
+    status(op === "load" ? "불러오는 중" : "저장 중");
+    clearTimeout(deadline);
+    deadline = setTimeout(() => failed(op), 12000);
+    window.parent.dispatchEvent(new CustomEvent("tn:drawing-request",
+      {detail:{key:sharedKey, op, doc, requestId}}));
+  }
+  function failed(op) {
+    inflight = queued = null;
+    const load = op === "load" && !edited;
+    status(load ? "불러오기 재시도" : "저장 재시도",
+      () => load ? request("load") : request("save", JSON.parse(current)));
+  }
+  function onResponse({detail:r}) {
+    if (r.key !== sharedKey) return;
+    if (r.op === "load") {
+      if (!loading || edited) return;
+      clearTimeout(deadline);
+      if (r.error) return failed("load");
+      loading = false;
+      const doc = normalizeDrawingDoc(r.doc);
+      const cached = loadDrawings();
+      if (cached?.unsent) {
+        delete cached.unsent;
+        if (JSON.stringify(cached) !== JSON.stringify(doc)) {
+          status("저장 재시도", () => saveDrawings(JSON.parse(current)));
+          return;
+        }
+      }
+      if (doc) {
+        if (!cached || JSON.stringify(doc) !== JSON.stringify(cached)) restore(doc);
+        localWrite(doc);
+        status("서버 저장됨");
+      } else if (cached) {
+        // Private drawings from before shared storage require an explicit publish.
+        status("이 기기 그림 공유", () => saveDrawings(JSON.parse(current)));
+      } else status("서버 자동 저장");
+    } else if (r.op === "save" && r.requestId === inflight) {
+      clearTimeout(deadline);
+      inflight = null;
+      if (r.error) return failed("save");
+      if (queued) {
+        const next = queued;
+        queued = null;
+        request("save", next);
+      } else {
+        localWrite(JSON.parse(current));
+        status("서버 저장됨");
+      }
+    }
+  }
+  function saveDrawings(doc) {
+    edited = true;
+    const local = localWrite(doc, !!sharedKey);
+    if (sharedKey) {
+      if (inflight) queued = doc;
+      else request("save", doc);
+    } else {
+      status(!storeKey ? "임시 그리기" : local ? "이 기기 저장됨" : "기기 저장 실패");
       uploadServerDrawings(doc);
-    } catch (e) {}                               // 사파리 프라이빗 등 — 조용히 비영속
+    }
+  }
+  function updateHistory() {
+    undo.disabled = !past.length;
+    redo.disabled = !future.length;
   }
   function scheduleSave() {
-    if (!storeKey) return;
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveDrawings, 250);
+    if (pending?.kind === "chan" || drawGuard) return;
+    const doc = drawingDoc(), next = JSON.stringify(doc);
+    if (next === current) return;
+    if (past.length >= 30) past.shift();
+    past.push(current);
+    future.length = 0;
+    current = next;
+    updateHistory();
+    saveDrawings(doc);
   }
+  function restore(doc) {
+    applyDrawingDoc(doc);
+    clearVwaps();
+    for (const ms of doc.vwaps) addVwap(+ms);
+    current = JSON.stringify(drawingDoc());
+  }
+  function stepHistory(from, to) {
+    if (tool) setTool(null);
+    if (!from.length) return;
+    to.push(current);
+    const doc = JSON.parse(from.pop());
+    restore(doc);
+    updateHistory();
+    saveDrawings(doc);
+  }
+  undo.onclick = () => stepHistory(past, future);
+  redo.onclick = () => stepHistory(future, past);
   function loadDrawings() {
     if (!storeKey) return null;
     try {
-      const d = JSON.parse(localStorage.getItem("tndraw:" + storeKey) || "null");
-      return normalizeDrawingDoc(d);
-    } catch (e) { return null; }
+      const raw = localStorage.getItem(localKey) || (sharedKey && localStorage.getItem("tndraw:" + storeKey));
+      return normalizeDrawingDoc(JSON.parse(raw || "null"));
+    } catch (_) { return null; }
   }
 
   // ── 뷰(x 표시창) 유지 — 60초 신선 규칙: ⚡자동갱신·설정 변경 리런에선 보던 위치
@@ -980,27 +1172,19 @@ _TEMPLATE = r"""
   }
   const baseShapeCount = baseShapes.length;      // 앞쪽 N개 = 서버 도형 → 스냅/편집 금지
 
-  function clearVwapTraces() {
-    const idxs = (gd.data || []).map((t, i) => (t && t.meta === "tool-avwap") ? i : null)
-      .filter((i) => i !== null);
-    if (!idxs.length || !Plotly.deleteTraces) return;
-    try { Plotly.deleteTraces(gd, idxs); } catch (e) {}
-  }
-  function applyDrawingDoc(saved, replace) {
-    saved = normalizeDrawingDoc(saved);
-    if (!saved) return;
-    const axes = new Set(Object.keys(fig.layout).filter((k) => k.startsWith("yaxis"))
-      .map((k) => "y" + k.slice(5)));
-    const okRef = (r) => !r || r === "paper" || axes.has(r);
-    const shapeBase = replace ? (gd.layout.shapes || []).slice(0, baseShapeCount) : (gd.layout.shapes || []);
-    const annBase = replace
-      ? (gd.layout.annotations || []).filter((a) => !String(a.name || "").startsWith("tool-"))
-      : (gd.layout.annotations || []);
+  function applyDrawingDoc(saved) {
+    const axes = new Set(Object.keys(fig.layout).filter(k => k.startsWith("yaxis")).map(k => "y"+k.slice(5)));
+    const project = item => saved.coordinates === "time-price" ? coordinates(item, false) : item;
+    const valid = item => !item.yref || item.yref === "paper" || axes.has(item.yref);
+    const shapes = (gd.layout.shapes || []).slice(0, baseShapeCount);
+    const curtain = (gd.layout.shapes || []).find(s => s.name === "replay-curtain");
+    if (curtain) shapes.push(curtain);
+    const anns = curAnns().filter(a => !String(a.name || "").startsWith("tool-"));
     drawGuard++;
     Plotly.relayout(gd, {
-      shapes: shapeBase.concat(saved.shapes.filter((s) => okRef(s.yref))),
-      annotations: annBase.concat(saved.anns.filter((a) => okRef(a.yref))),
-    }).then(() => { undraw(); });
+      shapes: shapes.concat(saved.shapes.filter(valid).map(project)),
+      annotations: anns.concat(saved.anns.filter(valid).map(project)),
+    }).then(undraw);
   }
   function restoreServerDrawings() {
     const url = serverDrawingUrl();
@@ -1008,14 +1192,9 @@ _TEMPLATE = r"""
     try {
       fetch(url, {method: "GET"}).then((r) => r && r.ok ? r.json() : null).then((payload) => {
         const doc = normalizeDrawingDoc(payload && payload.snapshot && payload.snapshot.drawing);
-        if (!doc) return;
-        try { localStorage.setItem("tndraw:" + storeKey, JSON.stringify(doc)); } catch (e) {}
-        applyDrawingDoc(doc, true);
-        if (doc.vwaps && doc.vwaps.length) {
-          vwapAnchors.length = 0;
-          clearVwapTraces();
-          for (const ms of doc.vwaps) addVwap(+ms);
-        }
+        if (!doc || edited) return;
+        localWrite(doc);
+        restore(doc);
       }).catch(() => {});
     } catch (e) {}
   }
@@ -1041,8 +1220,6 @@ _TEMPLATE = r"""
     return [row[0], best === null ? yAxisVal : best];
   }
 
-  const toMs = (v) => (typeof v === "number" ? v : Date.parse(v));
-  const toISO = (ms) => new Date(ms).toISOString();
 
   function fmtVal(yAxisVal) {                    // 축좌표 → 표시 문자열 (가격/%)
     const v = fromY(yAxisVal);
@@ -1051,7 +1228,7 @@ _TEMPLATE = r"""
     return v.toFixed(2);
   }
 
-  const TOOL_BTNS = [["bt-hline", "hline"], ["bt-vline", "vline"], ["bt-cross", "cross"],
+  const TOOL_BTNS = [["bt-line", "line"], ["bt-hline", "hline"], ["bt-vline", "vline"], ["bt-cross", "cross"],
                      ["bt-ray", "ray"], ["bt-ext", "ext"], ["bt-fib", "fib"],
                      ["bt-meas", "meas"], ["bt-long", "long"], ["bt-short", "short"],
                      ["bt-text", "text"], ["bt-reg", "reg"], ["bt-avwap", "avwap"],
@@ -1066,9 +1243,11 @@ _TEMPLATE = r"""
       document.getElementById("tool-hint").textContent = "비교(%) 모드에선 사용 불가";
       return;
     }
+    if (pending?.kind === "chan") restore(JSON.parse(current));
     tool = (tool === next) ? null : next;
-    pending = null;                              // 도구 전환/해제 = 다단계 진행 취소(프리뷰 유지)
-    const dm = {hline: "drawline", vline: "drawline", cross: "drawline",
+    pending = null;
+    document.getElementById("bt-pan").classList.toggle("on", !tool);
+    const dm = {line:"drawline", hline: "drawline", vline: "drawline", cross: "drawline",
                 ray: "drawline", ext: "drawline", fib: "drawline", text: "drawline",
                 avwap: "drawline", chan: "drawline", fork: "drawline", gann: "drawline",
                 fibext: "drawline", fibtz: "drawline", cycle: "drawline",
@@ -1076,10 +1255,11 @@ _TEMPLATE = r"""
                 meas: "drawrect", long: "drawrect", short: "drawrect",
                 reg: "drawrect", vprof: "drawrect"}[tool] || "pan";
     guard++;
-    Plotly.relayout(gd, {dragmode: dm}).then(() => { unguard(); });
+    Plotly.relayout(gd, {dragmode: dm, hovermode: tool ? false : hoverMode}).then(() => { unguard(); });
     for (const [id, name] of TOOL_BTNS)
       document.getElementById(id).classList.toggle("on", tool === name);
     document.getElementById("tool-hint").textContent = {
+      line: "시작점에서 끝점까지 드래그 · Esc 취소",
       hline: "차트에 짧게 긋기 = 시작점 가격 수평선",
       vline: "차트에 짧게 긋기 = 시작점 날짜 수직선",
       cross: "차트에 짧게 긋기 = 시작점 크로스라인",
@@ -1104,9 +1284,20 @@ _TEMPLATE = r"""
     }[tool] || "";
   }
 
+  // Tools calculate in axis space. Plotly uses price units for shape endpoints
+  // even on a logarithmic axis; only annotations and the range use log10.
+  function toolSpace(shapes, convert) {
+    if (!yLog) return shapes;
+    for (let i = baseShapeCount; i < shapes.length; i++) {
+      const s = shapes[i];
+      if ((!s.yref || s.yref === "y") && s.y0 != null && s.y1 != null)
+        shapes[i] = {...s, y0:convert(s.y0), y1:convert(s.y1)};
+    }
+    return shapes;
+  }
   function applyDraw(shapes, anns) {             // 도형/주석 일괄 반영 (자기이벤트 가드)
     drawGuard++;                                 // 도형 메아리 전용 카운터 — 루프 차단 핵심
-    Plotly.relayout(gd, {shapes: shapes, annotations: anns}).then(() => {
+    Plotly.relayout(gd, {shapes: toolSpace(shapes, fromY), annotations: anns}).then(() => {
       undraw();
       scheduleSave();                            // 도구 산출물 영속화
     });
@@ -1120,11 +1311,11 @@ _TEMPLATE = r"""
     shapes.splice(idx, 1);
     shapes.push({type: "line", name: "tool-hline", xref: "paper", x0: 0, x1: 1,
                  yref: "y", y0: y, y1: y, editable: true,
-                 line: {color: "#f59e0b", width: 1.2, dash: "dot"}});
+                 line: stroke("dash")});
     const anns = curAnns();
     anns.push({name: "tool-hline", xref: "paper", x: 1, xanchor: "left", y: y, yref: "y",
                showarrow: false, text: "<b>" + fmtVal(y) + "</b>",
-               font: {size: 10, color: "#ffffff"}, bgcolor: "#f59e0b", borderpad: 2});
+               font: {size: 10, color: "#ffffff"}, bgcolor: "#333d4b", borderpad: 2});
     applyDraw(shapes, anns);
     setTool(null);
   }
@@ -1133,7 +1324,7 @@ _TEMPLATE = r"""
     let ms = toMs(sh.x0);
     if (magnet) ms = snapPoint(ms, sh.y0)[0];
     shapes.splice(idx, 1);
-    const x = toISO(ms);
+    const x = drawingX(ms);
     shapes.push({type: "line", name: "tool-vline", xref: "x", x0: x, x1: x,
                  yref: "paper", y0: 0, y1: 1,
                  line: {color: "#f59e0b", width: 1.2, dash: "dot"}});
@@ -1150,7 +1341,7 @@ _TEMPLATE = r"""
     let ms = toMs(sh.x0), y = sh.y0;
     if (magnet) { const p = snapPoint(ms, y); ms = p[0]; y = p[1]; }
     shapes.splice(idx, 1);
-    const x = toISO(ms);
+    const x = drawingX(ms);
     shapes.push({type: "line", name: "tool-cross", xref: "paper", x0: 0, x1: 1,
                  yref: "y", y0: y, y1: y, line: {color: "#8b93a7", width: 1, dash: "dot"}});
     shapes.push({type: "line", name: "tool-cross", xref: "x", x0: x, x1: x,
@@ -1177,7 +1368,7 @@ _TEMPLATE = r"""
     if (both) { xs = x0 - (x1 - x0) - span * 0.25; ys = y0 + slope * (xs - x0); }
     shapes.splice(idx, 1);
     shapes.push({type: "line", name: both ? "tool-ext" : "tool-ray", xref: "x",
-                 x0: toISO(xs), x1: toISO(xr), yref: "y", y0: ys, y1: yr,
+                 x0: drawingX(xs), x1: drawingX(xr), yref: "y", y0: ys, y1: yr,
                  line: {color: "#2f81f7", width: 1.4}});
     applyDraw(shapes, curAnns());
     setTool(null);
@@ -1191,7 +1382,7 @@ _TEMPLATE = r"""
     try { txt = (window.prompt("메모 내용", "") || "").slice(0, 60); } catch (e) {}
     const anns = curAnns();
     if (txt)
-      anns.push({name: "tool-note", x: toISO(ms), y: y, yref: "y", showarrow: true,
+      anns.push({name: "tool-note", x: drawingX(ms), y: y, yref: "y", showarrow: true,
                  arrowhead: 2, ax: 0, ay: -28, text: txt,
                  font: {size: 11, color: "#e8e8ea"}, bgcolor: "#2a2e39",
                  bordercolor: "#3d4354", borderpad: 4});
@@ -1218,7 +1409,7 @@ _TEMPLATE = r"""
     // 퍼센트 대칭이라 손절가가 0 이하(log10=NaN)로 떨어질 수 없다 (적대 리뷰 확정 픽스)
     const stopAx = y0 - (y1 - y0);
     const stop = fromY(stopAx);
-    const xa = toISO(Math.min(x0, x1)), xb = toISO(Math.max(x0, x1));
+    const xa = drawingX(Math.min(x0, x1)), xb = drawingX(Math.max(x0, x1));
     shapes.splice(idx, 1);
     shapes.push({type: "rect", name: "tool-pos", xref: "x", x0: xa, x1: xb,   // 보상 존
                  yref: "y", y0: y0, y1: y1,
@@ -1229,7 +1420,7 @@ _TEMPLATE = r"""
     const pctT = entry ? ((target / entry - 1) * 100) : 0;
     const pctS = entry ? ((stop / entry - 1) * 100) : 0;
     const anns = curAnns();
-    anns.push({name: "tool-pos", x: toISO((Math.min(x0, x1) + Math.max(x0, x1)) / 2),
+    anns.push({name: "tool-pos", x: drawingX((Math.min(x0, x1) + Math.max(x0, x1)) / 2),
                y: y1, yref: "y", yanchor: dir === "long" ? "bottom" : "top", showarrow: false,
                text: "<b>" + (dir === "long" ? "롱" : "숏") + "</b> 진입 " + fmtVal(y0)
                      + " · 목표 " + fmtVal(y1) + " (" + (pctT >= 0 ? "+" : "") + pctT.toFixed(2)
@@ -1248,8 +1439,8 @@ _TEMPLATE = r"""
       shapes.splice(idx, 1);
       if (x1 === x0) { applyDraw(shapes, curAnns()); return; }
       if (x1 < x0) { const t = [x0, y0]; [x0, y0] = [x1, y1]; [x1, y1] = t; }
-      shapes.push({type: "line", name: "tool-chan", xref: "x", x0: toISO(x0), x1: toISO(x1),
-                   yref: "y", y0: y0, y1: y1, line: {color: "#2f81f7", width: 1.4}});
+      shapes.push({type: "line", name: "tool-chan", editable:true, xref: "x", x0: drawingX(x0), x1: drawingX(x1),
+                   yref: "y", y0: y0, y1: y1, line: stroke()});
       pending = {kind: "chan", pts: [[x0, y0], [x1, y1]]};
       applyDraw(shapes, curAnns());
       document.getElementById("tool-hint").textContent = "② 폭: 채널 반대편 지점에서 짧게 긋기";
@@ -1260,13 +1451,14 @@ _TEMPLATE = r"""
     let px = toMs(sh.x0), py = sh.y0;
     if (magnet) { const p = snapPoint(px, py); px = p[0]; py = p[1]; }
     shapes.splice(idx, 1);
-    const slope = (by1 - by0) / (bx1 - bx0);
-    const off = py - (by0 + slope * (px - bx0));   // 기준선 대비 세로 오프셋
-    shapes.push({type: "line", name: "tool-chan", xref: "x", x0: toISO(bx0), x1: toISO(bx1),
-                 yref: "y", y0: by0 + off, y1: by1 + off, line: {color: "#2f81f7", width: 1.4}});
-    shapes.push({type: "line", name: "tool-chan", xref: "x", x0: toISO(bx0), x1: toISO(bx1),
+    const axis = categoryX ? drawingX : ms => ms;
+    const fraction = (axis(px) - axis(bx0)) / (axis(bx1) - axis(bx0));
+    const off = py - (by0 + (by1 - by0) * fraction);
+    shapes.push({type: "line", name: "tool-chan", editable:true, xref: "x", x0: drawingX(bx0), x1: drawingX(bx1),
+                 yref: "y", y0: by0 + off, y1: by1 + off, line: stroke()});
+    shapes.push({type: "line", name: "tool-chan", editable:true, xref: "x", x0: drawingX(bx0), x1: drawingX(bx1),
                  yref: "y", y0: by0 + off / 2, y1: by1 + off / 2,
-                 line: {color: "#2f81f7", width: 0.8, dash: "dot"}});
+                 line: stroke("dot")});
     pending = null;
     applyDraw(shapes, curAnns());
     setTool(null);
@@ -1277,7 +1469,7 @@ _TEMPLATE = r"""
       let x0 = toMs(sh.x0), y0 = sh.y0, x1 = toMs(sh.x1), y1 = sh.y1;
       if (magnet) { [x0, y0] = snapPoint(x0, y0); [x1, y1] = snapPoint(x1, y1); }
       shapes.splice(idx, 1);
-      shapes.push({type: "line", name: "tool-fork-pre", xref: "x", x0: toISO(x0), x1: toISO(x1),
+      shapes.push({type: "line", name: "tool-fork-pre", xref: "x", x0: drawingX(x0), x1: drawingX(x1),
                    yref: "y", y0: y0, y1: y1, line: {color: "#e879f9", width: 1, dash: "dot"}});
       pending = {kind: "fork", pts: [[x0, y0], [x1, y1]]};
       applyDraw(shapes, curAnns());
@@ -1298,11 +1490,11 @@ _TEMPLATE = r"""
     const span = Math.max(lastMs - (bounds.length ? bounds[0][0] : x0), Math.abs(mx - x0), 1);
     const xr = Math.max(mx, lastMs) + span * 0.15;
     const yAt = (bx, by) => by + slope * (xr - bx);
-    shapes.push({type: "line", name: "tool-fork", xref: "x", x0: toISO(x0), x1: toISO(xr),
+    shapes.push({type: "line", name: "tool-fork", xref: "x", x0: drawingX(x0), x1: drawingX(xr),
                  yref: "y", y0: y0, y1: yAt(x0, y0), line: {color: "#e879f9", width: 1.5}});
-    shapes.push({type: "line", name: "tool-fork", xref: "x", x0: toISO(x1), x1: toISO(xr),
+    shapes.push({type: "line", name: "tool-fork", xref: "x", x0: drawingX(x1), x1: drawingX(xr),
                  yref: "y", y0: y1, y1: yAt(x1, y1), line: {color: "#e879f9", width: 1}});
-    shapes.push({type: "line", name: "tool-fork", xref: "x", x0: toISO(x2), x1: toISO(xr),
+    shapes.push({type: "line", name: "tool-fork", xref: "x", x0: drawingX(x2), x1: drawingX(xr),
                  yref: "y", y0: y2, y1: yAt(x2, y2), line: {color: "#e879f9", width: 1}});
     applyDraw(shapes, curAnns());
     setTool(null);
@@ -1323,10 +1515,10 @@ _TEMPLATE = r"""
     for (const rl of RAYS) {
       const r = rl[0], lab = rl[1];
       const ye = y0 + s1 * r * (xr - x0);
-      shapes.push({type: "line", name: "tool-gann", xref: "x", x0: toISO(x0), x1: toISO(xr),
+      shapes.push({type: "line", name: "tool-gann", xref: "x", x0: drawingX(x0), x1: drawingX(xr),
                    yref: "y", y0: y0, y1: ye,
                    line: {color: r === 1 ? "#f59e0b" : "#8b93a7", width: r === 1 ? 1.6 : 0.8}});
-      if (lab) anns.push({name: "tool-gann", x: toISO(xr), xanchor: "left", y: ye, yref: "y",
+      if (lab) anns.push({name: "tool-gann", x: drawingX(xr), xanchor: "left", y: ye, yref: "y",
                           showarrow: false, text: lab, font: {size: 9, color: "#8b93a7"},
                           bgcolor: "rgba(19,23,34,.7)"});
     }
@@ -1342,7 +1534,7 @@ _TEMPLATE = r"""
       let x0 = toMs(sh.x0), y0 = sh.y0, x1 = toMs(sh.x1), y1 = sh.y1;
       if (magnet) { [x0, y0] = snapPoint(x0, y0); [x1, y1] = snapPoint(x1, y1); }
       shapes.splice(idx, 1);
-      shapes.push({type: "line", name: "tool-fibext-pre", xref: "x", x0: toISO(x0), x1: toISO(x1),
+      shapes.push({type: "line", name: "tool-fibext-pre", xref: "x", x0: drawingX(x0), x1: drawingX(x1),
                    yref: "y", y0: y0, y1: y1, line: {color: "#089981", width: 1, dash: "dot"}});
       pending = {kind: "fibext", pts: [[x0, y0], [x1, y1]]};
       applyDraw(shapes, curAnns());
@@ -1362,9 +1554,9 @@ _TEMPLATE = r"""
     for (const lv of FIBEXT_LEVELS) {
       const r = lv[0], c = lv[1];
       const y = cy + wave * r;
-      shapes.push({type: "line", name: "tool-fibext", xref: "x", x0: toISO(cx), x1: toISO(xr),
+      shapes.push({type: "line", name: "tool-fibext", xref: "x", x0: drawingX(cx), x1: drawingX(xr),
                    yref: "y", y0: y, y1: y, line: {color: c, width: 1}});
-      anns.push({name: "tool-fibext", x: toISO(xr), xanchor: "left", y: y, yref: "y",
+      anns.push({name: "tool-fibext", x: drawingX(xr), xanchor: "left", y: y, yref: "y",
                  showarrow: false, text: r.toFixed(3) + " · " + fmtVal(y),
                  font: {size: 9, color: c}, bgcolor: "rgba(19,23,34,.75)"});
     }
@@ -1381,7 +1573,7 @@ _TEMPLATE = r"""
     for (const n of [0, 1, 2, 3, 5, 8, 13, 21, 34, 55]) {
       const j = i0 + n;
       if (j >= bounds.length) break;
-      const x = toISO(bounds[j][0]);
+      const x = drawingX(bounds[j][0]);
       shapes.push({type: "line", name: "tool-fibtz", xref: "x", x0: x, x1: x,
                    yref: "paper", y0: 0, y1: 1,
                    line: {color: "#22d3ee", width: n === 0 ? 1.2 : 0.7, dash: "dot"}});
@@ -1402,7 +1594,7 @@ _TEMPLATE = r"""
     const end = (bounds.length ? bounds[bounds.length - 1][0] : Math.max(x0, x1)) + step;
     let k = 0;
     for (let x = start; x <= end && k < 40; x += step, k++)
-      shapes.push({type: "line", name: "tool-cycle", xref: "x", x0: toISO(x), x1: toISO(x),
+      shapes.push({type: "line", name: "tool-cycle", xref: "x", x0: drawingX(x), x1: drawingX(x),
                    yref: "paper", y0: 0, y1: 1,
                    line: {color: "#8b93a7", width: k === 0 ? 1.1 : 0.6, dash: "dot"}});
     applyDraw(shapes, curAnns());
@@ -1422,11 +1614,11 @@ _TEMPLATE = r"""
     const pts = pending.pts;
     for (let i = 1; i < pts.length; i++)
       kept.push({type: "line", name: "tool-" + kind, xref: "x",
-                 x0: toISO(pts[i - 1][0]), x1: toISO(pts[i][0]),
+                 x0: drawingX(pts[i - 1][0]), x1: drawingX(pts[i][0]),
                  yref: "y", y0: pts[i - 1][1], y1: pts[i][1],
                  line: {color: "#26a69a", width: 1.3}});
     for (let i = 0; i < pts.length; i++)
-      anns.push({name: "tool-" + kind, x: toISO(pts[i][0]), y: pts[i][1], yref: "y",
+      anns.push({name: "tool-" + kind, x: drawingX(pts[i][0]), y: pts[i][1], yref: "y",
                  yanchor: "bottom", showarrow: false,
                  text: "<b>" + (labs[i] || "?") + "</b>",
                  font: {size: 10, color: "#26a69a"}, bgcolor: "rgba(19,23,34,.8)"});
@@ -1443,7 +1635,7 @@ _TEMPLATE = r"""
     let x0 = toMs(sh.x0), y0 = sh.y0, x1 = toMs(sh.x1), y1 = sh.y1;
     if (magnet) { [x0, y0] = snapPoint(x0, y0); [x1, y1] = snapPoint(x1, y1); }
     shapes.splice(idx, 1);
-    const xa = toISO(Math.min(x0, x1)), xb = toISO(Math.max(x0, x1));
+    const xa = drawingX(Math.min(x0, x1)), xb = drawingX(Math.max(x0, x1));
     const anns = curAnns();
     let prevY = null;
     for (const [r, c] of FIB_LEVELS) {
@@ -1478,11 +1670,11 @@ _TEMPLATE = r"""
     const days = Math.round((hi - lo) / 86400000);
     // 이전 측정 제거 (측정은 항상 1개)
     const kept = shapes.filter((s, i) => i !== idx && (s.name || "") !== "tool-meas");
-    kept.push({type: "rect", name: "tool-meas", xref: "x", x0: toISO(lo), x1: toISO(hi),
+    kept.push({type: "rect", name: "tool-meas", xref: "x", x0: drawingX(lo), x1: drawingX(hi),
                yref: "y", y0: y0, y1: y1, editable: true,
                line: {color: color, width: 1, dash: "dot"}, fillcolor: color + "14"});
     const anns = curAnns().filter((a) => (a.name || "") !== "tool-meas");
-    anns.push({name: "tool-meas", x: toISO((lo + hi) / 2), y: Math.max(y0, y1), yref: "y",
+    anns.push({name: "tool-meas", x: drawingX((lo + hi) / 2), y: Math.max(y0, y1), yref: "y",
                yanchor: "bottom", showarrow: false,
                text: "<b>" + stat + "</b> · " + nBars + "봉 · " + days + "일",
                font: {size: 10, color: "#ffffff"}, bgcolor: color, borderpad: 3, opacity: 0.9});
@@ -1508,7 +1700,7 @@ _TEMPLATE = r"""
     let sd = 0;
     for (let i = 0; i < n; i++) { const r = ys[i] - (icpt + slope * xs[i]); sd += r * r; }
     sd = Math.sqrt(sd / n);
-    const xa = toISO(xs[0]), xb = toISO(xs[n - 1]);
+    const xa = drawingX(xs[0]), xb = drawingX(xs[n - 1]);
     const yA = icpt + slope * xs[0], yB = icpt + slope * xs[n - 1];
     for (const [off, w, dash] of [[0, 1.3, "solid"], [2 * sd, 1, "dot"], [-2 * sd, 1, "dot"]])
       shapes.push({type: "line", name: "tool-reg", xref: "x", x0: xa, x1: xb, yref: "y",
@@ -1536,7 +1728,10 @@ _TEMPLATE = r"""
       const v = b[3] || 0;
       pv += ((b[1] + b[2] + b[5]) / 3) * v;
       vv += v;
-      if (vv > 0) { xs.push(toISO(b[0])); ys.push(pv / vv); }
+      if (vv > 0) {
+        xs.push(categoryX ? fig.layout.xaxis.categoryarray[i] : new Date(b[0]).toISOString());
+        ys.push(pv / vv);
+      }
     }
     if (xs.length < 2) return null;
     return {x: xs, y: ys, mode: "lines", name: "고정 VWAP", showlegend: false,
@@ -1548,7 +1743,6 @@ _TEMPLATE = r"""
     if (!tr) return false;
     vwapAnchors.push(anchorMs);
     try { Plotly.addTraces(gd, [tr]); } catch (e) {}
-    scheduleSave();
     return true;
   }
   function clearVwaps() {
@@ -1564,7 +1758,7 @@ _TEMPLATE = r"""
     const anns = curAnns();
     const tr = vwapTrace(ms);
     if (tr)                                      // ⚓ 앵커 표식 (지우기·영속화는 tool-* 규약)
-      anns.push({name: "tool-avwap", x: tr.x[0], y: toY(tr.y[0]), yref: "y",
+      anns.push({name: "tool-avwap", x: drawingX(ms), y: toY(tr.y[0]), yref: "y",
                  showarrow: false, yanchor: "top", text: "⚓",
                  font: {size: 12, color: "#e879f9"}});
     applyDraw(shapes, anns);
@@ -1601,20 +1795,20 @@ _TEMPLATE = r"""
       if (!vols[k]) continue;
       const w = (vols[k] / vmax) * spanMs * 0.35;
       shapes.push({type: "rect", name: "tool-vprof", xref: "x",
-                   x0: toISO(hi - w), x1: toISO(hi), yref: "y",
+                   x0: drawingX(hi - w), x1: drawingX(hi), yref: "y",
                    y0: toY(pLo + k * binH), y1: toY(pLo + (k + 1) * binH),
                    line: {width: 0}, fillcolor: k === poc ? "#f59e0b66" : "#2f81f733"});
     }
     const pocY = pLo + (poc + 0.5) * binH;
-    shapes.push({type: "line", name: "tool-vprof", xref: "x", x0: toISO(lo), x1: toISO(hi),
+    shapes.push({type: "line", name: "tool-vprof", xref: "x", x0: drawingX(lo), x1: drawingX(hi),
                  yref: "y", y0: toY(pocY), y1: toY(pocY),
                  line: {color: "#f59e0b", width: 1.2, dash: "dot"}});
-    shapes.push({type: "rect", name: "tool-vprof", xref: "x", x0: toISO(lo), x1: toISO(hi),
+    shapes.push({type: "rect", name: "tool-vprof", xref: "x", x0: drawingX(lo), x1: drawingX(hi),
                  yref: "y", y0: toY(pLo), y1: toY(pHi),
                  line: {color: "#8b93a7", width: 0.8, dash: "dot"},
                  fillcolor: "rgba(0,0,0,0)"});
     const anns = curAnns();
-    anns.push({name: "tool-vprof", x: toISO(hi), xanchor: "left", y: toY(pocY), yref: "y",
+    anns.push({name: "tool-vprof", x: drawingX(hi), xanchor: "left", y: toY(pocY), yref: "y",
                showarrow: false, text: "POC " + fmtVal(toY(pocY)),
                font: {size: 9, color: "#f59e0b"}, bgcolor: "rgba(19,23,34,.75)"});
     applyDraw(shapes, anns);
@@ -1629,30 +1823,16 @@ _TEMPLATE = r"""
     // 재적용하지 않아 무한 루프가 끊긴다(실측 확정 프리즈의 핵심 방어).
     if (sh.type === "line" && sh.xref !== "paper") {
       const p0 = snapPoint(toMs(sh.x0), sh.y0), p1 = snapPoint(toMs(sh.x1), sh.y1);
-      const x0 = toISO(p0[0]), x1 = toISO(p1[0]);
+      const x0 = drawingX(p0[0]), x1 = drawingX(p1[0]);
       if (_same(sh.x0, x0) && _same(sh.y0, p0[1]) && _same(sh.x1, x1) && _same(sh.y1, p1[1]))
         return true;                             // 변화 없음 → 자기 메아리 → 무시
       sh.x0 = x0; sh.y0 = p0[1]; sh.x1 = x1; sh.y1 = p1[1];
     } else if (sh.type === "rect") {
       const p0 = snapPoint(toMs(sh.x0), sh.y0), p1 = snapPoint(toMs(sh.x1), sh.y1);
-      const x0 = toISO(p0[0]), x1 = toISO(p1[0]);
+      const x0 = drawingX(p0[0]), x1 = drawingX(p1[0]);
       if (_same(sh.x0, x0) && _same(sh.y0, p0[1]) && _same(sh.x1, x1) && _same(sh.y1, p1[1]))
         return true;
       sh.x0 = x0; sh.y0 = p0[1]; sh.x1 = x1; sh.y1 = p1[1];
-    } else if (sh.type === "line" && sh.xref === "paper" && (sh.name || "") === "tool-hline") {
-      const y = snapPoint(bounds.length ? bounds[bounds.length - 1][0] : 0, sh.y0)[1];
-      if (_same(sh.y0, y) && _same(sh.y1, y)) return true;   // 변화 없음 → 무시
-      sh.y0 = sh.y1 = y;                         // 수평선 편집 — 가격만 스냅
-      const nth = shapes.filter(s => (s.name || "") === "tool-hline").indexOf(sh);
-      const anns = curAnns();
-      let seen = -1;
-      for (const a of anns) {                    // n번째 수평선 ↔ n번째 라벨 동기화
-        if ((a.name || "") === "tool-hline" && ++seen === nth) {
-          a.y = y; a.text = "<b>" + fmtVal(y) + "</b>"; break;
-        }
-      }
-      applyDraw(shapes, anns);
-      return true;
     } else return false;
     applyDraw(shapes, curAnns());
     return true;
@@ -1667,6 +1847,33 @@ _TEMPLATE = r"""
     return false;
   }
 
+  // A channel is a single edit: two boundaries followed by their midpoint.
+  function channelStart(shapes, idx) {
+    let first = idx;
+    while (first > baseShapeCount && shapes[first-1].name === "tool-chan") first--;
+    return idx - (idx-first) % 3;
+  }
+  function editChannel(shapes, idx) {
+    const start = channelStart(shapes, idx);
+    const group = shapes.slice(start, start+3);
+    if (group.length !== 3 || !group.every(s => s.name === "tool-chan")) return;
+    const active = shapes[idx], [a,b,mid] = group;
+    for (const end of ["0","1"]) {
+      const x = "x"+end, y = "y"+end;
+      a[x] = b[x] = mid[x] = active[x];
+      if (active === mid) {
+        const half = (b[y] - a[y])/2;
+        a[y] = mid[y] - half;
+        b[y] = mid[y] + half;
+      } else mid[y] = (a[y]+b[y])/2;
+    }
+    const offset = b.y0 - a.y0;
+    if (active === a) b.y1 = a.y1 + offset;
+    else a.y1 = b.y1 - offset;
+    mid.y1 = (a.y1+b.y1)/2;
+    applyDraw(shapes, curAnns());
+  }
+
   function handleShapes(e) {                     // 새 도형/편집 relayout → 도구·자석 적용
     let idx = null, isNew = false;
     if (Array.isArray(e.shapes)) { idx = e.shapes.length - 1; isNew = true; }
@@ -1676,9 +1883,9 @@ _TEMPLATE = r"""
         if (m) { idx = +m[1]; break; }
       }
     }
-    if (isNew && reconcileHlineAnns((gd.layout.shapes || []).slice())) return true;
-    if (idx == null || idx < 0) return false;
-    const shapes = (gd.layout.shapes || []).slice();
+    const shapes = toolSpace((gd.layout.shapes || []).slice(), toY);
+    if (isNew && reconcileHlineAnns(shapes)) return true;
+    if (idx == null || idx < 0) return isNew;
     const sh = shapes[idx];
     if (!sh || sh.type === "path") return true;  // 자유곡선 — 스냅 제외
     // 새 draw 이벤트인데 마지막 도형이 이미 우리가 만든 tool-* 도형이면 = applyDraw 자기 메아리
@@ -1686,7 +1893,31 @@ _TEMPLATE = r"""
     if (isNew && String(sh.name || "").startsWith("tool-")) return true;
     if (sh.yref && sh.yref !== "y") return true; // 가격 패널 외(거래량·RSI) — 제외
     // 서버 도형(평단선·현재가선)은 사용자 편집/자석 대상 아님 — 스냅이 평단을 움직이면 안 됨
-    if (idx < baseShapeCount && !String(sh.name || "").startsWith("tool-")) return true;
+    if (idx < baseShapeCount) return false;
+    if (!isNew && sh.name === "tool-hline") {
+      const key = `shapes[${idx}].y1`;
+      sh.y0 = sh.y1 = e[key] == null ? sh.y0 : toY(e[key]);
+      const nth = shapes.slice(0,idx).filter(s => s.name === "tool-hline").length;
+      const anns = curAnns(), label = anns.filter(a => a.name === "tool-hline")[nth];
+      if (label) {
+        label.y = sh.y0;
+        label.text = "<b>" + fmtVal(sh.y0) + "</b>";
+      }
+      applyDraw(shapes, anns);
+      return true;
+    }
+    if (!isNew && sh.name === "tool-chan") {
+      editChannel(shapes, idx);
+      return true;
+    }
+    if (isNew && tool === "line" && sh.type === "line") {
+      sh.name = "tool-line";
+      sh.editable = true;
+      sh.line = stroke();
+      if (!magnet || !snapShape(sh, shapes)) applyDraw(shapes, curAnns());
+      setTool(null);
+      return true;
+    }
     if (isNew && tool === "hline" && sh.type === "line") { makeHline(sh, shapes, idx); return true; }
     if (isNew && tool === "vline" && sh.type === "line") { makeVline(sh, shapes, idx); return true; }
     if (isNew && tool === "cross" && sh.type === "line") { makeCross(sh, shapes, idx); return true; }
@@ -1717,6 +1948,21 @@ _TEMPLATE = r"""
     return true;
   }
 
+  function styleSelection() {
+    const shapes = toolSpace((gd.layout.shapes || []).slice(), toY);
+    const idx = pending?.kind === "chan" ? shapes.length-1 : gd._fullLayout?._activeShapeIndex;
+    if (idx == null || idx < baseShapeCount || !shapes[idx]) return;
+    const name = shapes[idx].name;
+    if (!["tool-chan","tool-line","tool-hline"].includes(name)) return;
+    const start = name === "tool-chan" ? channelStart(shapes, idx) : idx;
+    const count = name === "tool-chan" && !pending ? 3 : 1;
+    for (const item of shapes.slice(start, start+count)) {
+      if (item.name === name) item.line = stroke(item.line.dash);
+    }
+    applyDraw(shapes, curAnns());
+  }
+  colorPicker.onchange = widthPicker.onchange = styleSelection;
+  document.getElementById("bt-pan").onclick = () => setTool(null);
   document.getElementById("bt-mag").onclick = (ev) => {
     magnet = !magnet;
     ev.target.classList.toggle("on", magnet);
@@ -1744,7 +1990,7 @@ _TEMPLATE = r"""
       byDay.get(d).push(b);
     }
     const days = Array.from(byDay.keys()).slice(-10);   // 최근 10세션
-    const shapes = (gd.layout.shapes || []).filter((x) => (x.name || "") !== "tool-sess");
+    const shapes = toolSpace((gd.layout.shapes || []).filter(x => x.name !== "tool-sess"), toY);
     for (const d of days) {
       const rows = byDay.get(d);
       if (rows.length < 5) continue;
@@ -1765,7 +2011,7 @@ _TEMPLATE = r"""
         if (!vols[k]) continue;
         const w = (vols[k] / vmax) * (s1 - s0) * 0.6;
         shapes.push({type: "rect", name: "tool-sess", xref: "x",
-                     x0: toISO(s0), x1: toISO(s0 + w), yref: "y",
+                     x0: drawingX(s0), x1: drawingX(s0 + w), yref: "y",
                      y0: toY(pLo + k * binH), y1: toY(pLo + (k + 1) * binH),
                      line: {width: 0}, fillcolor: "rgba(47,129,247,0.16)"});
       }
@@ -1778,10 +2024,10 @@ _TEMPLATE = r"""
   document.getElementById("bt-clear").onclick = () => {   // 서버 오버레이만 남기고 제거
     // 도형 = 보존 복사본으로 되돌림(직접 그린 것·도구 도형 모두 제거·인덱스 밀림 무관).
     // 주석 = 이름 필터 (tn-hi/tn-lo 콜아웃은 팬 중 갱신되므로 복사본 복원 금지)
-    clearVwaps();                                // ⚓ 고정 VWAP 트레이스도 제거
+    if (tool) setTool(null);
+    clearVwaps();
     const anns = curAnns().filter((a) => !String(a.name || "").startsWith("tool-"));
-    applyDraw(JSON.parse(JSON.stringify(baseShapes)), anns);
-    try { if (storeKey) localStorage.removeItem("tndraw:" + storeKey); } catch (e) {}
+    applyDraw((gd.layout.shapes || []).slice(0, baseShapeCount), anns);
     document.getElementById("detail").style.display = "none";
     if (replayCut !== null) replayApply();       // 리플레이 중이면 커튼은 유지 (일시 상태)
   };
@@ -1791,29 +2037,42 @@ _TEMPLATE = r"""
   function eraseActiveShape() {
     const fl = gd._fullLayout || {};
     const idx = fl._activeShapeIndex;
-    const shapes = (gd.layout.shapes || []).slice();
+    const shapes = toolSpace((gd.layout.shapes || []).slice(), toY);
     const hint = document.getElementById("tool-hint");
     if (idx == null || idx < 0 || idx >= shapes.length) {
       hint.textContent = "지울 도형을 먼저 클릭해 선택하세요";
       return false;
     }
-    const picked = JSON.stringify(shapes[idx]);
-    if (baseShapes.some((b) => JSON.stringify(b) === picked)) {
+    if (idx < baseShapeCount || shapes[idx].name === "replay-curtain") {
       hint.textContent = "기본 표시선(평단·현재가 등)은 지울 수 없습니다";
       return false;
     }
-    shapes.splice(idx, 1);
+    const name = shapes[idx].name;
+    if (name === "tool-chan") shapes.splice(channelStart(shapes, idx), 3);
+    else shapes.splice(idx, 1);
     fl._activeShapeIndex = null;
-    if (!reconcileHlineAnns(shapes)) applyDraw(shapes, curAnns());
+    if (name === "tool-meas") applyDraw(shapes, curAnns().filter(a => a.name !== name));
+    else if (!reconcileHlineAnns(shapes)) applyDraw(shapes, curAnns());
     hint.textContent = "";
     return true;
   }
   document.getElementById("bt-erase").onclick = eraseActiveShape;
   document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Delete" && ev.key !== "Backspace") return;
     const t = ev.target;
-    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-    if (eraseActiveShape()) ev.preventDefault();
+    if (t && (["INPUT","TEXTAREA","SELECT"].includes(t.tagName) || t.isContentEditable)) return;
+    const key = ev.key.toLowerCase();
+    if (ev.altKey) return;
+    if (ev.ctrlKey || ev.metaKey) {
+      if (key === "z" || key === "y") {
+        ev.preventDefault();
+        (key === "y" || ev.shiftKey ? redo : undo).click();
+      }
+      return;
+    }
+    if (ev.key === "Escape") setTool(null);
+    else if (key === "m") document.getElementById("bt-mag").click();
+    else if (["l","c","h"].includes(key)) setTool({l:"line",c:"chan",h:"hline"}[key]);
+    else if ((ev.key === "Delete" || ev.key === "Backspace") && eraseActiveShape()) ev.preventDefault();
   });
 
   // ── ⏪ 바 리플레이 — 과거로 되감아 한 봉씩 재생 (매매 연습 · 미래 봉 커튼) ──
@@ -1836,7 +2095,7 @@ _TEMPLATE = r"""
     const shapes = (gd.layout.shapes || []).filter((s) => (s.name || "") !== "replay-curtain");
     const farRight = bounds[bounds.length - 1][0] + 400 * 864e5;
     shapes.push({type: "rect", name: "replay-curtain", xref: "x", yref: "paper",
-                 x0: toISO(replayCut), x1: toISO(farRight), y0: 0, y1: 1,
+                 x0: drawingX(replayCut), x1: drawingX(farRight), y0: 0, y1: 1,
                  fillcolor: "rgba(128,135,150,0.16)", opacity: 1, line: {width: 0}, layer: "above"});
     drawGuard++;
     Plotly.relayout(gd, {shapes: shapes}).then(() => { undraw(); });
@@ -1845,7 +2104,7 @@ _TEMPLATE = r"""
       const w = Math.max(864e5, xr[1] - xr[0]);
       const x1 = replayCut + w * 0.10, x0 = x1 - w;
       guard++;
-      Plotly.relayout(gd, {"xaxis.range": [toISO(x0), toISO(x1)]}).then(() => { unguard(); });
+      Plotly.relayout(gd, {"xaxis.range": [drawingX(x0), drawingX(x1)]}).then(() => { unguard(); });
       setTarget(x0, x1);
     }
     ohlcReadout(bounds[replayIdx][0]);
@@ -1952,8 +2211,8 @@ _TEMPLATE = r"""
     const upd = {};                                // 현재가 점선·우측 라벨 (tn-last)
     (gd.layout.shapes || []).forEach((s, i) => {
       if ((s.name || "") === "tn-last") {
-        upd["shapes[" + i + "].y0"] = toY(p);
-        upd["shapes[" + i + "].y1"] = toY(p);
+        upd["shapes[" + i + "].y0"] = p;
+        upd["shapes[" + i + "].y1"] = p;
       }
     });
     (gd.layout.annotations || []).forEach((a, i) => {
@@ -1995,15 +2254,25 @@ _TEMPLATE = r"""
     gd.style.position = "relative";                    // 크로스헤어 오버레이 부착 (newPlot 후)
     try { Plotly.Plots.resize(gd); } catch (e) {}       // dock/grid 폭 확정 후 1회 보정
     if (!fitVH) tnFitContent(document.getElementById("wrap"));   // 접힌 도구 패널 몫 빈 띠 제거
+    watchChartSize();
     gd.appendChild(xhV); gd.appendChild(xhH); gd.appendChild(xhY);
     // 저장된 드로잉 복원 — 서버 도형 뒤에 append (지우기·보호 가드와 정합).
     // 하단 지표 구성이 바뀌어 사라진 서브패널 축(y3 등)을 참조하는 도형은 제외(고아 방지)
     const saved = loadDrawings();
-    if (saved && (saved.shapes.length || saved.anns.length)) {
-      applyDrawingDoc(saved, false);
+    if (saved) restore(saved);
+    else current = JSON.stringify(drawingDoc());
+    if (sharedKey) {
+      saveStatus.title = sharedKey + " · 같은 대시보드에서 공유";
+      window.parent.addEventListener("tn:drawing-response", onResponse);
+      window.addEventListener("pagehide", () => {
+        clearTimeout(deadline);
+        window.parent.removeEventListener("tn:drawing-response", onResponse);
+      }, {once:true});
+      request("load");
+    } else {
+      status(!storeKey ? "임시 그리기" : saved ? "이 기기 저장됨" : "이 기기 자동 저장");
+      restoreServerDrawings();
     }
-    for (const ms of ((saved && saved.vwaps) || [])) addVwap(+ms);   // ⚓ 앵커 재계산 복원
-    restoreServerDrawings();                         // 서버 스냅샷이 있으면 local 복원 뒤 최신값으로 교체
     const last = bounds.length ? bounds[bounds.length - 1][0] : null;
     const freshView = loadFreshView();           // ⚡자동갱신·설정변경 직후 = 보던 위치 복원
     if (freshView) {
@@ -2077,7 +2346,7 @@ _TEMPLATE = r"""
     gd.on("plotly_hover", (ev) => {              // 데이터창 — 호버 봉 OHLC 리드아웃
       const p = (ev.points || [])[0];
       if (!p || p.x == null) return;
-      const ms = typeof p.x === "number" ? p.x : Date.parse(p.x);
+      const ms = toMs(p.x);
       if (ms === ms) ohlcReadout(ms);            // NaN 가드
     });
     gd.on("plotly_unhover", () => {              // 이탈 시 마지막 봉으로 복귀
@@ -2085,7 +2354,7 @@ _TEMPLATE = r"""
     });
     gd.on("plotly_click", (ev) => {              // ▲▼ 마커 클릭 → 인차트 상세
       const p = (ev.points || [])[0];
-      if (!p || !p.customdata) return;
+      if (!p || !Array.isArray(p.customdata)) return;
       const c = p.customdata;                    // [event_id, 구분, qty, px, avg, account, source, ts, note, cur]
       const el = document.getElementById("detail");
       el.style.display = "block";
@@ -2221,6 +2490,7 @@ def pannable_chart_html(fig, hist, *, height: int = 460, view_days=None,
                         y_log: bool = False,
                         category_x: bool | None = None,
                         store_key: str | None = None,
+                        shared_key: str | None = None,
                         drawing_sync_url: str | None = None,
                         order_patch_url: str | None = None,
                         replay_revision: int | None = None,
@@ -2234,9 +2504,10 @@ def pannable_chart_html(fig, hist, *, height: int = 460, view_days=None,
 
     bounds_json — y 맞춤 프레임 오버라이드 (비교 모드: compare_bounds_json 의 % 프레임).
     pct_mode — 비교(%) 모드: 도구 라벨을 가격 대신 % 로 포맷.
-    y_log — 로그 스케일: 도형/축 y 좌표가 log10 공간 (스냅·측정이 실가격으로 환산).
+    y_log — 로그 스케일: 도구는 축 좌표로 계산하고 도형은 원가격으로 저장한다.
     store_key — 드로잉 영속화 localStorage 키(예: "NVDA:1d:lin"). None=비영속.
                 스케일(lin/log/pct)을 키에 포함해야 좌표계 혼선이 없다(호출부 책임).
+    shared_key — 종목별 서버 저장 키. 뷰·시세 키와 독립적으로 chart_drawing_bridge에 연결한다.
     drawing_sync_url — 선택 Agent Console 드로잉 스냅샷 API endpoint. 지정하면
                        localStorage 복원 뒤 서버 최신 스냅샷을 받아 교체하고, 저장 때
                        같은 endpoint 로 POST 해 기기 간 복원 기반을 만든다.
@@ -2280,6 +2551,7 @@ def pannable_chart_html(fig, hist, *, height: int = 460, view_days=None,
             .replace("@@LIVE@@", json.dumps(bool(live)))
             .replace("@@LAST_CLOSE@@", json.dumps(last_close))
             .replace("@@STORE_KEY@@", json.dumps(store_key))
+            .replace("@@SHARED_KEY@@", json.dumps(shared_key))
             .replace("@@DRAWING_SYNC_URL@@", json.dumps(drawing_sync_url))
             .replace("@@ORDER_PATCH_URL@@", json.dumps(order_patch_url))
             .replace("@@REPLAY_REVISION@@", json.dumps(int(replay_revision or 0)))

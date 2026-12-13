@@ -1236,8 +1236,7 @@ def test_price_chart_stoch_requires_ohlc():
 
 
 def test_price_chart_log_scale():
-    """로그 스케일 — 가격축 type=log·y범위 log10·도형/주석 y log10·서브패널 선형 유지."""
-    import math
+    """로그 스케일 — 범위·주석은 log10, 평단선은 원가격, 서브패널은 선형."""
     hist = _ohlcv()
     fig = charts.price_chart(hist, "T", kind="line", avg_cost=150.0, view_days=90,
                              log_scale=True, show_rsi=True)
@@ -1246,9 +1245,8 @@ def test_price_chart_log_scale():
     # 초기 y범위 log10 밴드 (가격 100~200 → log10 2.0~2.3)
     yr = fig.layout.yaxis.range
     assert yr and 1.9 < yr[0] < 2.4 and 1.9 < yr[1] < 2.4
-    # 평단선 shape y = log10(150)
     price_shapes = [s.y0 for s in fig.layout.shapes if s.yref == "y" and s.y0 is not None]
-    assert any(abs(v - math.log10(150.0)) < 1e-6 for v in price_shapes)
+    assert 150.0 in price_shapes
     # 가격축 주석은 log10 위치이되 텍스트는 raw 값 유지
     price_anns = [a for a in fig.layout.annotations if a.yref == "y"]
     assert price_anns and all(1.9 < a.y < 2.4 for a in price_anns)
@@ -1285,9 +1283,8 @@ def test_price_chart_event_markers_and_zones():
     assert not [tr for tr in fig0.data if (tr.name or "").startswith("이벤트")]
 
 
-def test_price_chart_events_log_scale_zones_converted():
-    """로그축 — 존 밴드(도형)는 log10 변환·이벤트 마커(트레이스)는 raw 유지."""
-    import math
+def test_price_chart_events_log_scale_zones_keep_prices():
+    """로그축에서도 진입존 도형과 이벤트 마커는 모두 원가격으로 그린다."""
     hist = _ohlcv()
     fig = charts.price_chart(hist, "T", log_scale=True,
                              events=[{"date": "2024-03-15", "marker": "E",
@@ -1295,7 +1292,7 @@ def test_price_chart_events_log_scale_zones_converted():
                              zones=[{"lo": 120.0, "hi": 124.0, "label": "🎯 존"}])
     zr = [s for s in fig.layout.shapes if s.type == "rect"
           and (s.fillcolor or "").startswith("rgba(49,130,246")]
-    assert zr and abs(zr[0].y0 - math.log10(120.0)) < 1e-9
+    assert zr and (zr[0].y0, zr[0].y1) == (120.0, 124.0)
     ev = [tr for tr in fig.data if (tr.name or "").startswith("이벤트")][0]
     assert 90 < float(ev.y[0]) < 210                             # 트레이스 raw
 

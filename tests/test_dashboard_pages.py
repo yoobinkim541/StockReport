@@ -989,7 +989,7 @@ def test_ticker_page_first_load_defaults_to_candle_and_1y():
     at.run()
     assert not at.exception, str(at.exception)
     assert at.selectbox(key="_chart_kind_value").value == "candlestick"
-    assert at.radio(key="_chart_period_1d").value == "1y"
+    assert at.segmented_control(key="_chart_period_1d").value == "1y"
 
 
 def test_ticker_page_renderer_selector_hidden_and_stays_auto():
@@ -1704,7 +1704,7 @@ chart_full.render()
     at.run()
     assert not at.exception, at.exception
     labels = " ".join(str(b.label) for b in at.button)
-    assert "↙" in labels                              # 복귀 버튼
+    assert "종목 분석" in labels
     body = " ".join(str(getattr(m, "value", "")) for m in at.markdown)
     assert "Microsoft" in body or "MSFT" in body      # 히어로 라벨
 

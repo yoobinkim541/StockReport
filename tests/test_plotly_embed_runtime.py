@@ -118,7 +118,7 @@ gd.layout.shapes = gd.layout.shapes.concat([{ type: "line", xref: "x", yref: "y"
 gd.emit("plotly_relayout", { shapes: gd.layout.shapes });
 const ray = gd.layout.shapes.filter((s) => s.name === "tool-ray");
 if (ray.length !== 1) fail("ray");
-if (Date.parse(ray[0].x1) <= Date.parse(iso(D1))) fail("ray_not_extended");   // 우측 연장
+if (!(ray[0].x1 > 59)) fail("ray_not_extended");   // D1 = 이 시계열의 59번 봉
 el("bt-long").onclick();
 gd.layout.shapes = gd.layout.shapes.concat([{ type: "rect", xref: "x", yref: "y",
   x0: iso(D0), y0: 130, x1: iso(D1), y1: 150 }]);   // 진입 130 → 목표 150
@@ -176,11 +176,21 @@ if (rs.y0 !== Math.round(rs.y0)) fail("persist_snapped_coords");   // 저장 전
 
 // 6.5) 잔여 백로그 도구 — 채널(2단계)·피치포크·갠 팬·피보확장·타임존·순환선·엘리엇
 el("bt-mag").onclick({ target: el("bt-mag") });   // 자석 OFF — 좌표 기대값을 정확히 검증
+// Real Plotly emits fractional category indices, even for date-labelled candles.
+el("bt-line").onclick();
+gd.layout.shapes = gd.layout.shapes.concat([{type:"line", xref:"x", yref:"y",
+  x0:31.5, x1:59.25, y0:135, y1:148}]);
+gd.emit("plotly_relayout", {shapes:gd.layout.shapes});
+const savedLine = JSON.parse(_ls[savedKeys[0]]).shapes.at(-1);
+if (Date.parse(savedLine.x0) !== D0+432e5 || Date.parse(savedLine.x1) !== D1+216e5)
+  fail("category_time_persistence");
+const beforeChannel = _ls[savedKeys[0]];
 el("bt-chan").onclick();
 gd.layout.shapes = gd.layout.shapes.concat([{ type: "line", xref: "x", yref: "y",
-  x0: iso(D0), y0: 130, x1: iso(D1), y1: 150 }]);      // ① 기준선
+  x0: 31, y0: 130, x1: 59, y1: 150 }]);      // ① 기준선
 gd.emit("plotly_relayout", { shapes: gd.layout.shapes });
 if (gd.layout.shapes.filter((s) => s.name === "tool-chan").length !== 1) fail("chan_base");
+if (_ls[savedKeys[0]] !== beforeChannel) fail("partial_channel_saved");
 gd.layout.shapes = gd.layout.shapes.concat([{ type: "line", xref: "x", yref: "y",
   x0: iso(D0), y0: 140, x1: iso(D0 + 864e5), y1: 141 }]);   // ② 폭 (오프셋 +10)
 gd.emit("plotly_relayout", { shapes: gd.layout.shapes });
@@ -188,6 +198,19 @@ const chan = gd.layout.shapes.filter((s) => s.name === "tool-chan");
 if (chan.length !== 3) fail("chan_lines " + chan.length);   // 기준+평행+중간
 const par = chan[1];
 if (Math.abs((par.y0 - chan[0].y0) - (par.y1 - chan[0].y1)) > 1e-9) fail("chan_parallel");
+el("bt-undo").onclick();
+if (gd.layout.shapes.some(s=>s.name==="tool-chan") || !gd.layout.shapes.some(s=>s.name==="tool-line"))
+  fail("undo_whole_channel_only");
+el("bt-redo").onclick();
+if (JSON.parse(_ls[savedKeys[0]]).shapes.filter(s=>s.name==="tool-chan").length !== 3) fail("redo_channel");
+const edgeIdx = gd.layout.shapes.findIndex(s=>s.name==="tool-chan");
+gd.layout.shapes[edgeIdx].y1 = 152;
+gd.emit("plotly_relayout", {["shapes["+edgeIdx+"].y1"]:152});
+const changed = JSON.parse(_ls[savedKeys[0]]).shapes.filter(s=>s.name==="tool-chan");
+if (changed[1].y1 !== 162 || changed[2].y1 !== 157) fail("channel_edit_parallel");
+gd._fullLayout = {_activeShapeIndex:edgeIdx+2};
+el("bt-erase").onclick();
+if (JSON.parse(_ls[savedKeys[0]]).shapes.some(s=>s.name==="tool-chan")) fail("erase_group");
 el("bt-fork").onclick();
 gd.layout.shapes = gd.layout.shapes.concat([{ type: "line", xref: "x", yref: "y",
   x0: iso(D0), y0: 120, x1: iso(D0 + 10 * 864e5), y1: 140 }]);
@@ -251,7 +274,7 @@ if (cur.length !== 1 || cur[0].layer !== "above" || cur[0].yref !== "paper") fai
 const cutBefore = cur[0].x0;
 el("rp-step").onclick();                          // 한 봉 앞으로 → 커튼 전진
 cur = gd.layout.shapes.filter((s) => s.name === "replay-curtain");
-if (cur.length !== 1 || Date.parse(cur[0].x0) <= Date.parse(cutBefore)) fail("replay_step");
+if (cur.length !== 1 || !(cur[0].x0 > cutBefore)) fail("replay_step");
 // 리플레이 중 새 도형을 그려도 커튼은 localStorage 에 저장되지 않아야 (일시 상태)
 gd.layout.shapes = gd.layout.shapes.concat([{ type: "line", xref: "x", yref: "y",
   x0: iso(D0), y0: 131, x1: iso(D1), y1: 151 }]);
