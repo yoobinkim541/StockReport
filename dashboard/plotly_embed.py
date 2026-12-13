@@ -149,6 +149,16 @@ _TEMPLATE = r"""
   .tbtn svg {width:16px; height:16px; vertical-align:middle; margin-right:8px; fill:none; stroke:currentColor;
     stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; pointer-events:none}
   #bt-clear:hover {color:#e56a70}
+  .drawing-editor {position:absolute; z-index:5; overflow:hidden; pointer-events:none; touch-action:none; outline:none}
+  .drawing-editor .grip {pointer-events:stroke; stroke:transparent; stroke-width:14; cursor:move}
+  .drawing-editor .knob {pointer-events:all; fill:var(--e-panel); stroke:var(--ink); stroke-width:2; cursor:crosshair}
+  .drawing-editor .width {cursor:ns-resize; fill:var(--ink); stroke:var(--e-panel)}
+  .drawing-editor g:not(.selected):not(:hover) .knob {opacity:0}
+  .drawing-editor g:not(.selected) .width {display:none}
+  @media (pointer:coarse) {
+    .drawing-editor .grip {stroke-width:22}
+    .drawing-editor .knob {stroke-width:3}
+  }
   #stroke-color {width:24px; height:24px; background:none; border:0; padding:2px; cursor:pointer}
   #stroke-color::-webkit-color-swatch {border:0; border-radius:4px}
   #stroke-width {font-size:12px; background:var(--e-panel); color:var(--e-text); border:0; border-radius:6px; padding:4px}
@@ -198,7 +208,7 @@ _TEMPLATE = r"""
 </style>
 <div id="wrap">
 <div id="tools" role="group" aria-label="차트 그리기">
-  <button id="bt-pan" class="tbtn on" title="도구를 해제하고 차트 이동"><kbd>Esc</kbd><svg viewBox="0 0 20 20"><path d="M3 3l5 14 2-6 6-2z"/></svg>이동</button>
+  <button id="bt-pan" class="tbtn on" title="선 드래그로 이동 · 끝점으로 길이와 기울기 조절 · 빈 곳은 차트 이동"><kbd>Esc</kbd><svg viewBox="0 0 20 20"><path d="M3 3l5 14 2-6 6-2z"/></svg>이동</button>
   <button id="bt-mag" class="tbtn on" title="선의 끝점을 가까운 시가·고가·저가·종가에 맞춤"><kbd>M</kbd><svg viewBox="0 0 20 20"><path d="M3 4h4v7a3 3 0 0 0 6 0V4h4v7a7 7 0 0 1-14 0ZM3 8h4m6 0h4"/></svg>자석</button>
   <span class="tsep"></span>
   <button id="bt-line" class="tbtn" title="두 점을 드래그로 연결"><kbd>L</kbd><svg viewBox="0 0 20 20"><path d="M5 14L15 6"/><circle cx="4" cy="15" r="2"/><circle cx="16" cy="5" r="2"/></svg>추세선</button>
@@ -684,6 +694,7 @@ _TEMPLATE = r"""
 
   function finishGesture() {                     // 제스처 끝 1회 — 콜아웃·hover 복원
     zooming = false;                              // 마지막 줌 틱 후 160ms 지나 진짜 끝남
+    drawEditor();
     const rawXr = gd.layout.xaxis.range;
     const xr = curXRangeMs();
     if (!xr) return;
@@ -1068,6 +1079,7 @@ _TEMPLATE = r"""
     saveDrawings(doc);
   }
   function restore(doc) {
+    deselectDrawing();
     applyDrawingDoc(doc);
     clearVwaps();
     for (const ms of doc.vwaps) addVwap(+ms);
@@ -1175,6 +1187,15 @@ _TEMPLATE = r"""
   function applyDrawingDoc(saved) {
     const axes = new Set(Object.keys(fig.layout).filter(k => k.startsWith("yaxis")).map(k => "y"+k.slice(5)));
     const project = item => saved.coordinates === "time-price" ? coordinates(item, false) : item;
+    function restoreShape(item) {
+      // Early trend lines were unnamed Plotly drawings, not tool-line yet.
+      const shape = project(item);
+      if (!shape.name && shape.type === "line" && (!shape.yref || shape.yref === "y") &&
+          (!shape.xref || shape.xref === "x")) {
+        return {...shape, name:"tool-line", line:shape.line || stroke()};
+      }
+      return shape;
+    }
     const valid = item => !item.yref || item.yref === "paper" || axes.has(item.yref);
     const shapes = (gd.layout.shapes || []).slice(0, baseShapeCount);
     const curtain = (gd.layout.shapes || []).find(s => s.name === "replay-curtain");
@@ -1182,9 +1203,9 @@ _TEMPLATE = r"""
     const anns = curAnns().filter(a => !String(a.name || "").startsWith("tool-"));
     drawGuard++;
     Plotly.relayout(gd, {
-      shapes: shapes.concat(saved.shapes.filter(valid).map(project)),
+      shapes: shapes.concat(saved.shapes.filter(valid).map(restoreShape)),
       annotations: anns.concat(saved.anns.filter(valid).map(project)),
-    }).then(undraw);
+    }).then(() => { undraw(); drawEditor(); });
   }
   function restoreServerDrawings() {
     const url = serverDrawingUrl();
@@ -1243,6 +1264,7 @@ _TEMPLATE = r"""
       document.getElementById("tool-hint").textContent = "비교(%) 모드에선 사용 불가";
       return;
     }
+    deselectDrawing();
     if (pending?.kind === "chan") restore(JSON.parse(current));
     tool = (tool === next) ? null : next;
     pending = null;
@@ -1255,7 +1277,10 @@ _TEMPLATE = r"""
                 meas: "drawrect", long: "drawrect", short: "drawrect",
                 reg: "drawrect", vprof: "drawrect"}[tool] || "pan";
     guard++;
-    Plotly.relayout(gd, {dragmode: dm, hovermode: tool ? false : hoverMode}).then(() => { unguard(); });
+    Plotly.relayout(gd, {dragmode: dm, hovermode: tool ? false : hoverMode}).then(() => {
+      unguard();
+      drawEditor();
+    });
     for (const [id, name] of TOOL_BTNS)
       document.getElementById(id).classList.toggle("on", tool === name);
     document.getElementById("tool-hint").textContent = {
@@ -1299,6 +1324,7 @@ _TEMPLATE = r"""
     drawGuard++;                                 // 도형 메아리 전용 카운터 — 루프 차단 핵심
     Plotly.relayout(gd, {shapes: toolSpace(shapes, fromY), annotations: anns}).then(() => {
       undraw();
+      drawEditor();
       scheduleSave();                            // 도구 산출물 영속화
     });
   }
@@ -1847,11 +1873,214 @@ _TEMPLATE = r"""
     return false;
   }
 
-  // A channel is a single edit: two boundaries followed by their midpoint.
-  function channelStart(shapes, idx) {
+  function groupStart(shapes, idx, count) {
     let first = idx;
-    while (first > baseShapeCount && shapes[first-1].name === "tool-chan") first--;
-    return idx - (idx-first) % 3;
+    while (first > baseShapeCount && shapes[first-1].name === shapes[idx].name) first--;
+    return idx - (idx-first) % count;
+  }
+  function channelStart(shapes, idx) { return groupStart(shapes, idx, 3); }
+
+  // Plotly activates a single thin stroke on the first click. Use a wider hit
+  // area and drag in screen space so a channel translates as one rigid object.
+  // Only commit on release: no redraws, history entries or network I/O per move.
+  const groupSizes = new Map([
+    ["tool-line",1], ["tool-hline",1], ["tool-vline",1], ["tool-ray",1], ["tool-ext",1],
+    ["tool-cross",2], ["tool-chan",3], ["tool-reg",3],
+  ]);
+  let editor, selected = null, dragEdit = null;
+  function deselectDrawing() {
+    if (selected == null) return;
+    selected = null;
+    editor.querySelector(".selected")?.classList.remove("selected");
+    document.getElementById("tool-hint").textContent = "";
+  }
+  function svgNode(parent, tag, attrs) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name,value] of Object.entries(attrs)) node.setAttribute(name,value);
+    parent.appendChild(node);
+    return node;
+  }
+  function drawEditor() {
+    if (!editor || dragEdit) return;
+    if (editor.firstChild) editor.replaceChildren();
+    const shapes = gd.layout.shapes || [];
+    if (tool || shapes.length <= baseShapeCount) return;
+    const {xaxis:x,yaxis:y} = gd._fullLayout;
+    Object.assign(editor.style, {left:x._offset+"px", top:y._offset+"px",
+                                width:x._length+"px", height:y._length+"px"});
+    const px = value => x.l2p(categoryX && typeof value === "number" ? value : x.d2l(value));
+    for (let i=baseShapeCount; i<shapes.length;) {
+      const s = shapes[i], n = groupSizes.get(s.name);
+      if (!n || s.type !== "line" || shapes[i+n-1]?.name !== s.name) { i++; continue; }
+      const g = svgNode(editor, "g", {"data-start":i, class:selected === i ? "selected" : ""});
+      for (let j=0; j<n; j++) {
+        const a = shapes[i+j];
+        const x1 = a.xref === "paper" ? 0 : px(a.x0);
+        const x2 = a.xref === "paper" ? x._length : px(a.x1);
+        const y1 = a.yref === "paper" ? 0 : y.l2p(toY(a.y0));
+        const y2 = a.yref === "paper" ? y._length : y.l2p(toY(a.y1));
+        svgNode(g, "line", {class:"grip", x1,y1,x2,y2,"data-row":j});
+      }
+      const rows = g.querySelectorAll("line");
+      if (n === 2 || s.xref === "paper" || s.yref === "paper") {
+        const cx = n === 2 ? rows[1].x1.baseVal.value : (s.xref === "paper" ? x._length/2 : px(s.x0));
+        const cy = s.yref === "paper" ? y._length/2 : y.l2p(toY(s.y0));
+        svgNode(g, "circle", {class:"knob",cx,cy,r:5,style:"cursor:move"});
+      } else {
+        const edges = n === 1 ? [0] : s.name === "tool-reg" ? [1,2] : [0,1];
+        for (const j of edges) {
+          const l = rows[j];
+          for (const k of [1,2])
+            svgNode(g, "circle", {class:"knob",cx:l.getAttribute("x"+k),cy:l.getAttribute("y"+k),
+                                  r:5,"data-end":k,"data-row":j});
+          if (n === 3) svgNode(g, "rect", {class:"knob width", width:11,height:11,rx:2,
+            x:(l.x1.baseVal.value+l.x2.baseVal.value)/2-5.5,
+            y:(l.y1.baseVal.value+l.y2.baseVal.value)/2-5.5,"data-row":j});
+        }
+      }
+      i += n;
+    }
+  }
+
+  function beginEdit(e) {
+    const g = e.target.closest("g[data-start]");
+    if (!g || e.button !== 0 || !e.isPrimary || tool || dragEdit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    editor.focus({preventScroll:true});
+    deselectDrawing();
+    selected = +g.dataset.start;
+    g.classList.add("selected");
+    const rows = Array.from(g.querySelectorAll("line"), l => ({
+      x1:l.x1.baseVal.value,y1:l.y1.baseVal.value,x2:l.x2.baseVal.value,y2:l.y2.baseVal.value
+    }));
+    const s = gd.layout.shapes[selected];
+    if (s.line?.color?.startsWith("#")) colorPicker.value = s.line.color;
+    widthPicker.value = String(Math.min(4, Math.max(1, Math.round(s.line?.width || 2))));
+    document.getElementById("tool-hint").textContent = rows.length === 3
+      ? "선 이동 · 원으로 기울기 · 사각형으로 폭 조절"
+      : s.xref === "paper" || s.yref === "paper" ? "드래그로 위치 조절" : "선 이동 · 양 끝점으로 길이와 기울기 조절";
+    dragEdit = {id:e.pointerId, x:e.clientX, y:e.clientY, rows, g, row:+e.target.dataset.row || 0,
+                end:+e.target.dataset.end, width:e.target.classList.contains("width")};
+    editor.setPointerCapture(e.pointerId);
+  }
+
+  function moveEdit(e) {
+    const d = dragEdit;
+    if (!d || d.id !== e.pointerId) return;
+    let dx = e.clientX-d.x, dy = e.clientY-d.y;
+    if (!d.preview && Math.hypot(dx,dy)<3) return;
+    const {xaxis:x,yaxis:y} = gd._fullLayout;
+    if (!d.preview) {
+      d.originals = [];
+      d.preview = d.rows.map((_,j) => {
+        const original = gd.querySelector(`.shapelayer path[data-index="${selected+j}"]`);
+        if (original) {
+          original.style.visibility = "hidden";
+          d.originals.push(original);
+        }
+        const style = gd.layout.shapes[selected+j].line;
+        return svgNode(editor,"line",{stroke:style.color,"stroke-width":style.width,
+          "stroke-dasharray":style.dash === "dot" ? "3 4" : style.dash === "dash" ? "7 5" : "none"});
+      });
+      d.g.style.visibility = "hidden";
+      xhHide();
+    }
+    d.snap = null;
+    if (d.end && magnet && !e.altKey) {
+      const row = d.rows[d.row], ax = row["x"+d.end], ay = row["y"+d.end];
+      const v = x.p2l(ax+dx);
+      const [ms,price] = snapPoint(categoryX ? toMs(v) : v, y.p2l(ay+dy));
+      const sx = x.l2p(categoryX ? drawingX(ms) : ms), sy = y.l2p(price);
+      if (Math.hypot(sx-ax-dx,sy-ay-dy) <= 12) {
+        dx = sx-ax;
+        dy = sy-ay;
+        d.snap = {x:categoryX ? drawingX(ms) : ms, y:price};
+      }
+    }
+    d.dx = dx;
+    d.dy = dy;
+    d.rows.forEach((row,j) => {
+      const a = gd.layout.shapes[selected+j];
+      const shiftY = rowShift(d,j,dy);
+      for (const k of [1,2]) {
+        const move = !d.end || d.end === k;
+        d.preview[j].setAttribute("x"+k,row["x"+k]+(move && !d.width && a.xref !== "paper" ? dx : 0));
+        d.preview[j].setAttribute("y"+k,row["y"+k]+(move && a.yref !== "paper" ? shiftY : 0));
+      }
+    });
+  }
+
+  function rowShift(d,j,dy) {
+    if (!d.width || j === d.row) return dy;
+    const middle = gd.layout.shapes[selected].name === "tool-reg" ? 0 : 2;
+    return j === middle ? dy/2 : 0;
+  }
+
+  function finishEdit(commit) {
+    const d = dragEdit;
+    if (!d) return;
+    dragEdit = null;
+    if (editor.hasPointerCapture(d.id)) editor.releasePointerCapture(d.id);
+    if (d.originals) for (const path of d.originals) path.style.removeProperty("visibility");
+    if (!commit || !d.preview) { drawEditor(); return; }
+    const shapes = toolSpace(gd.layout.shapes.slice(),toY);
+    const anns = curAnns(), {xaxis:x,yaxis:y} = gd._fullLayout;
+    const name = shapes[selected].name;
+    const nth = shapes.slice(baseShapeCount, selected).filter(a=>a.name === name).length / d.rows.length;
+    const label = anns.filter(a=>a.name === name)[nth];
+    // Apply a common axis delta, not the rounded SVG pixel positions. Repeated
+    // moves must not slowly change the slope, width or stationary endpoints.
+    const axisX = value => categoryX && typeof value === "number" ? value : x.d2l(value);
+    const ref = shapes[selected+d.row];
+    const dx = d.snap ? d.snap.x-axisX(ref["x"+(d.end-1)]) : x.p2l(d.dx)-x.p2l(0);
+    const dy = d.snap ? d.snap.y-ref["y"+(d.end-1)] : y.p2l(d.dy)-y.p2l(0);
+    if ((!dx || d.width || ref.xref === "paper") && (!dy || ref.yref === "paper") && d.rows.length !== 2) {
+      drawEditor();
+      return;
+    }
+    for (let j=0; j<d.rows.length; j++) {
+      const a = shapes[selected+j] = {...shapes[selected+j]};
+      for (const k of [0,1]) {
+        if (d.end && d.end !== k+1) continue;
+        if (dx && a.xref !== "paper" && !d.width) {
+          const v = axisX(a["x"+k])+dx;
+          a["x"+k] = categoryX ? v : drawingX(v);
+        }
+        if (a.yref !== "paper") a["y"+k] += rowShift(d,j,dy);
+      }
+    }
+    const a = shapes[selected];
+    if (label && (name === "tool-hline" || name === "tool-cross")) {
+      label.y = a.y0;
+      label.text = "<b>"+fmtVal(a.y0)+"</b>";
+    } else if (label && name === "tool-vline") {
+      label.x = a.x0;
+      label.text = new Date(toMs(a.x0)).toISOString().slice(0,10);
+    } else if (name === "tool-reg") {
+      // Once moved by hand this is no longer a fitted ±2σ regression.
+      if (label) anns.splice(anns.indexOf(label),1);
+      const lines = shapes.splice(selected,3);
+      for (const line of lines) line.name = "tool-chan";
+      shapes.splice(selected,0,lines[1],lines[2],lines[0]);
+    }
+    applyDraw(shapes,anns);
+  }
+
+  function mountEditor() {
+    editor = svgNode(gd, "svg", {class:"drawing-editor",tabindex:-1,"aria-label":"선과 채널 편집"});
+    editor.addEventListener("pointerdown",beginEdit);
+    editor.addEventListener("pointermove",moveEdit);
+    editor.addEventListener("pointerup",e=>{
+      if (e.pointerId === dragEdit?.id) { moveEdit(e); finishEdit(true); }
+    });
+    editor.addEventListener("lostpointercapture",e=>{
+      if (e.pointerId === dragEdit?.id) finishEdit(false);
+    });
+    gd.addEventListener("pointerdown",e=>{
+      if (!editor.contains(e.target)) deselectDrawing();
+    },true);
+    gd.on("plotly_afterplot",()=>{ if (!drawGuard && !dragging && !zooming) drawEditor(); });
   }
   function editChannel(shapes, idx) {
     const start = channelStart(shapes, idx);
@@ -1950,12 +2179,12 @@ _TEMPLATE = r"""
 
   function styleSelection() {
     const shapes = toolSpace((gd.layout.shapes || []).slice(), toY);
-    const idx = pending?.kind === "chan" ? shapes.length-1 : gd._fullLayout?._activeShapeIndex;
+    const idx = pending?.kind === "chan" ? shapes.length-1 : selected ?? gd._fullLayout?._activeShapeIndex;
     if (idx == null || idx < baseShapeCount || !shapes[idx]) return;
     const name = shapes[idx].name;
-    if (!["tool-chan","tool-line","tool-hline"].includes(name)) return;
-    const start = name === "tool-chan" ? channelStart(shapes, idx) : idx;
-    const count = name === "tool-chan" && !pending ? 3 : 1;
+    if (!groupSizes.has(name)) return;
+    const count = pending ? 1 : groupSizes.get(name);
+    const start = groupStart(shapes, idx, count);
     for (const item of shapes.slice(start, start+count)) {
       if (item.name === name) item.line = stroke(item.line.dash);
     }
@@ -2025,6 +2254,7 @@ _TEMPLATE = r"""
     // 도형 = 보존 복사본으로 되돌림(직접 그린 것·도구 도형 모두 제거·인덱스 밀림 무관).
     // 주석 = 이름 필터 (tn-hi/tn-lo 콜아웃은 팬 중 갱신되므로 복사본 복원 금지)
     if (tool) setTool(null);
+    deselectDrawing();
     clearVwaps();
     const anns = curAnns().filter((a) => !String(a.name || "").startsWith("tool-"));
     applyDraw((gd.layout.shapes || []).slice(0, baseShapeCount), anns);
@@ -2036,7 +2266,7 @@ _TEMPLATE = r"""
   // Plotly 는 클릭한 편집 가능 도형을 _activeShapeIndex 로 들고 있다. 서버 오버레이는 지우지 않는다.
   function eraseActiveShape() {
     const fl = gd._fullLayout || {};
-    const idx = fl._activeShapeIndex;
+    const idx = selected ?? fl._activeShapeIndex;
     const shapes = toolSpace((gd.layout.shapes || []).slice(), toY);
     const hint = document.getElementById("tool-hint");
     if (idx == null || idx < 0 || idx >= shapes.length) {
@@ -2048,19 +2278,27 @@ _TEMPLATE = r"""
       return false;
     }
     const name = shapes[idx].name;
-    if (name === "tool-chan") shapes.splice(channelStart(shapes, idx), 3);
-    else shapes.splice(idx, 1);
+    const count = groupSizes.get(name) || 1, start = groupStart(shapes,idx,count);
+    const nth = shapes.slice(baseShapeCount,start).filter(s=>s.name === name).length / count;
+    shapes.splice(start,count);
+    deselectDrawing();
     fl._activeShapeIndex = null;
-    if (name === "tool-meas") applyDraw(shapes, curAnns().filter(a => a.name !== name));
-    else if (!reconcileHlineAnns(shapes)) applyDraw(shapes, curAnns());
+    const anns = curAnns();
+    const label = anns.filter(a=>a.name === name)[nth];
+    if (label && name) anns.splice(anns.indexOf(label),1);
+    applyDraw(shapes,anns);
     hint.textContent = "";
     return true;
   }
   document.getElementById("bt-erase").onclick = eraseActiveShape;
   document.addEventListener("keydown", (ev) => {
     const t = ev.target;
-    if (t && (["INPUT","TEXTAREA","SELECT"].includes(t.tagName) || t.isContentEditable)) return;
     const key = ev.key.toLowerCase();
+    if (dragEdit) {
+      if (key === "escape") { ev.preventDefault(); finishEdit(false); }
+      return;
+    }
+    if (t && (["INPUT","TEXTAREA","SELECT"].includes(t.tagName) || t.isContentEditable)) return;
     if (ev.altKey) return;
     if (ev.ctrlKey || ev.metaKey) {
       if (key === "z" || key === "y") {
@@ -2256,6 +2494,7 @@ _TEMPLATE = r"""
     if (!fitVH) tnFitContent(document.getElementById("wrap"));   // 접힌 도구 패널 몫 빈 띠 제거
     watchChartSize();
     gd.appendChild(xhV); gd.appendChild(xhH); gd.appendChild(xhY);
+    if (gd._fullLayout?.xaxis) mountEditor();
     // 저장된 드로잉 복원 — 서버 도형 뒤에 append (지우기·보호 가드와 정합).
     // 하단 지표 구성이 바뀌어 사라진 서브패널 축(y3 등)을 참조하는 도형은 제외(고아 방지)
     const saved = loadDrawings();

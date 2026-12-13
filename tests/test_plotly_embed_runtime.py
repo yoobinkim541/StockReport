@@ -173,6 +173,8 @@ const nRestored = (gd.layout.shapes || []).length - BASE.length;
 if (nRestored !== 1) fail("persist_restore n=" + nRestored);
 const rs = gd.layout.shapes[gd.layout.shapes.length - 1];
 if (rs.y0 !== Math.round(rs.y0)) fail("persist_snapped_coords");   // 저장 전 스냅값 유지
+if (rs.name !== "tool-line" || rs.x0 !== 31 || rs.x1 !== 59)
+  fail("legacy_trendline_edit_restore");
 
 // 6.5) 잔여 백로그 도구 — 채널(2단계)·피치포크·갠 팬·피보확장·타임존·순환선·엘리엇
 el("bt-mag").onclick({ target: el("bt-mag") });   // 자석 OFF — 좌표 기대값을 정확히 검증
