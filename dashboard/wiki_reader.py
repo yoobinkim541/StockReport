@@ -30,16 +30,25 @@ export default function({setTriggerValue, data}) {
     event.preventDefault();
     send('page:' + new URL(link.href).searchParams.get('wiki'));
   }, opts);
-  if (data.jump) document.querySelector('.st-key-wiki_mode_toggle')?.scrollIntoView({block:'start'});
-  // Only reset the reader's scroll when the displayed page actually changes.
-  const observer = new MutationObserver(() => {
+  // The document section can still be rendering after a transfer from the graph.
+  let jump = data.jump;
+  function syncReader() {
+    if (jump) {
+      const target = document.querySelector('.st-key-wiki_mode_toggle');
+      if (target) {
+        target.scrollIntoView({block:'start'});
+        jump = false;
+      }
+    }
     const panel = document.querySelector('.st-key-wiki_reader');
     const article = panel?.querySelector('[class*="st-key-wiki_reading_"]');
     if (article && panel.dataset.article !== article.className) {
       panel.dataset.article = article.className;
       panel.scrollTop = 0;
     }
-  });
+  }
+  syncReader();
+  const observer = new MutationObserver(syncReader);
   observer.observe(document.body, {childList:true, subtree:true});
   const dispose = () => {
     controller.abort();

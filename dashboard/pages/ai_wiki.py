@@ -44,9 +44,9 @@ def _workspace():
         section = _section_control()
         if proposals:
             st.caption(f"관리 · 승인 대기 {len(proposals):,}건")
-    # Streamlit includes the container path in a fragment ID. Keep the bridge in
-    # one slot even when the selected tab or the number of documents changes.
-    reader_slot = st.container()
+    # Register the fragment at a stable path before either canvas becomes clickable.
+    if section != "관리" and (section != "문서" or st.session_state.get("wiki_editor_mode") != "edit"):
+        wiki_reader.render(open_document)
     if section == "인사이트":
         snapshot = wiki_browser._wiki_snapshot(watch=True)
         wiki_ontology_view.render_section(snapshot.pages)
@@ -54,9 +54,6 @@ def _workspace():
         _management_section(proposals)
     else:
         wiki_browser.render_wiki_tab(str(st.session_state.get("agent_auto_surface") or "market"))
-    if section != "관리" and (section != "문서" or st.session_state.get("wiki_editor_mode") != "edit"):
-        with reader_slot:
-            wiki_reader.render(open_document)
 
 
 def open_document(page_id: str) -> None:
