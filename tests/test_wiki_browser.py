@@ -397,28 +397,84 @@ def test_cached_wiki_snapshot_reuses_list_pages_across_reruns(monkeypatch):
     monkeypatch.setattr(wiki_browser.core_wiki, "search_health", lambda: {"provider": "qmd"})
     monkeypatch.setattr(wiki_browser.core_wiki, "lint_pages", lambda: {"issue_count": 0})
 
-    pages1, _, _ = wiki_browser._cached_wiki_snapshot()
-    pages2, _, _ = wiki_browser._cached_wiki_snapshot()  # 무관한 rerun 재현
+    pages1 = wiki_browser._wiki_snapshot().pages
+    pages2 = wiki_browser._wiki_snapshot().pages
     assert calls["n"] == 1
     assert pages1 == pages2 == [{"id": "p1", "title": "A"}]
 
 
-def test_cached_wiki_snapshot_reloads_when_wiki_storage_changes(monkeypatch):
-    """수집·자동 병합이 저장소를 바꾸면 TTL 을 기다리지 않고 다음 rerun 에 새 목록이 보여야 한다."""
-    from dashboard import wiki_browser
+def test_wiki_refresh_serves_previous_view_until_new_pages_and_metrics_are_ready(monkeypatch):
+    from threading import Event
+
+    started, release = Event(), Event()
+    stored = {"signature": "before"}
+    reads = []
+
+    def listing(**kwargs):
+        revision = stored["signature"]
+        reads.append(revision)
+        if revision == "after":
+            started.set()
+            assert release.wait(5)
+        return [{"id": "p1", "title": revision}]
 
     wiki_browser._cached_wiki_snapshot.clear()
-    stored = {"signature": "before", "pages": [{"id": "p1", "title": "A"}]}
     monkeypatch.setattr(wiki_browser.core_wiki, "_cache_storage_signature", lambda: stored["signature"])
-    monkeypatch.setattr(wiki_browser.core_wiki, "list_pages", lambda **kwargs: stored["pages"])
+    monkeypatch.setattr(wiki_browser.core_wiki, "list_pages", listing)
+    monkeypatch.setattr(wiki_browser.core_wiki, "stats", lambda: {"latest": {"title": stored["signature"]}})
     monkeypatch.setattr(wiki_browser.core_wiki, "search_health", lambda: {"provider": "qmd"})
     monkeypatch.setattr(wiki_browser.core_wiki, "lint_pages", lambda: {"issue_count": 0})
+    try:
+        first = wiki_browser._wiki_snapshot()
+        stored["signature"] = "after"
+        try:
+            assert wiki_browser._wiki_snapshot() is first
+            assert started.wait(5)
+            waiting = wiki_browser._wiki_snapshot()
+            assert waiting.pages[0]["title"] == waiting.stats["latest"]["title"] == "before"
+        finally:
+            release.set()
+        wiki_browser._snapshot_cache().pending.result(timeout=5)
+        updated = wiki_browser._wiki_snapshot()
+        assert updated.normalized[0]["title"] == updated.by_id["p1"]["title"] == updated.stats["latest"]["title"] == "after"
+        assert updated.fingerprint != first.fingerprint
+        assert reads == ["before", "after"]
+    finally:
+        wiki_browser._cached_wiki_snapshot.clear()
 
-    assert [page["id"] for page in wiki_browser._cached_wiki_snapshot()[0]] == ["p1"]
-    stored.update(signature="after", pages=[{"id": "p1", "title": "A"}, {"id": "p2", "title": "B"}])
-    pages, _, _, normalized = wiki_browser._wiki_snapshot()
-    assert [page["id"] for page in pages] == ["p1", "p2"]
-    assert [page["id"] for page in normalized] == ["p1", "p2"]
+
+def test_wiki_refresh_discards_superseded_results_and_never_reverts_a_local_save(monkeypatch):
+    from concurrent.futures import Future
+
+    stored = {"signature": "old"}
+    jobs = []
+
+    def submit(_fn, signature):
+        job = Future()
+        jobs.append((job, wiki_browser._snapshot_for(signature)))
+        return job
+
+    wiki_browser._cached_wiki_snapshot.clear()
+    monkeypatch.setattr(wiki_browser._refresh_pool, "submit", submit)
+    monkeypatch.setattr(wiki_browser.core_wiki, "_cache_storage_signature", lambda: stored["signature"])
+    monkeypatch.setattr(wiki_browser.core_wiki, "list_pages", lambda **kw: [{"id": "p", "title": stored["signature"]}])
+    monkeypatch.setattr(wiki_browser.core_wiki, "stats", lambda: {})
+    monkeypatch.setattr(wiki_browser.core_wiki, "search_health", lambda: {})
+    monkeypatch.setattr(wiki_browser.core_wiki, "lint_pages", lambda: {})
+    try:
+        first = wiki_browser._wiki_snapshot()
+        stored["signature"] = "external-1"
+        assert wiki_browser._wiki_snapshot() is first
+        stored["signature"] = "external-2"
+        jobs[0][0].set_result(jobs[0][1])
+        assert wiki_browser._wiki_snapshot() is first
+        stored["signature"] = "local-save"
+        wiki_browser._cached_wiki_snapshot.clear()
+        assert wiki_browser._wiki_snapshot().pages[0]["title"] == "local-save"
+        jobs[1][0].set_result(jobs[1][1])
+        assert wiki_browser._wiki_snapshot().pages[0]["title"] == "local-save"
+    finally:
+        wiki_browser._cached_wiki_snapshot.clear()
 
 
 def test_display_source_ref_hides_storage_keys():

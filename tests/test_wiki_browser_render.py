@@ -80,7 +80,7 @@ _wiki_stubs = {{
     "capture_from_chat": wiki.capture_from_chat,
 }}
 try:
-    st.session_state["agent_wiki_selected_page_id"] = "p1"
+    st.session_state.setdefault("agent_wiki_selected_page_id", "p1")
     wiki.stats = lambda: {{"total": 2, "status_counts": {{"draft": 1, "reviewed": 1, "stable": 0, "archived": 0}}, "latest": {{"title": "문서 A"}}}}
     wiki.list_pages = lambda *args, **kwargs: [
         {{"id": "p1", "title": "문서 A", "summary": "A 요약", "body": "A 본문", "tags": ["wiki"], "status": "draft", "surface": "portfolio", "kind": "note", "source_refs": ["conversation:001"], "updated_at": "2026-07-13T01:00:00+00:00"}},
@@ -118,6 +118,11 @@ finally:
     )
     assert "B 본문" in refreshed_body
     assert "A 본문" not in refreshed_body
+    assert 'data-wiki-mesh-selected="p2"' in refreshed_body
+    at.button(key="wiki_tree_p1").click().run()
+    assert not at.exception
+    returned = " ".join(str(item.value) for item in at.markdown)
+    assert "A 본문" in returned and 'data-wiki-mesh-selected="p1"' in returned
 
 
 def test_wiki_browser_preview_uses_full_page_body_when_list_view_is_summary_only():

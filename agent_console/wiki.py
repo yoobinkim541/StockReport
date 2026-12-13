@@ -2226,7 +2226,7 @@ def upsert_page(page: dict) -> dict:
     return saved
 
 
-def split_child_ids(page: dict | None) -> list[str]:
+def split_child_ids(page: dict | None, *, pages: list[dict] | None = None) -> list[str]:
     if not page:
         return []
     ids: list[str] = []
@@ -2239,7 +2239,7 @@ def split_child_ids(page: dict | None) -> list[str]:
             ids.append(child_id)
     parent_id = _clean(page.get("id") or "", 80)
     if parent_id:
-        for child in _read_only(_all_wiki_pages):
+        for child in pages if pages is not None else _read_only(_all_wiki_pages):
             child_id = _clean(child.get("id") or "", 80)
             if child.get("parent_page_id") == parent_id and child.get("status") != "archived" and child_id and child_id not in ids:
                 ids.append(child_id)

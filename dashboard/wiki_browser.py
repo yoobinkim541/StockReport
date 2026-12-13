@@ -2,12 +2,16 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import logging
 import pickle
 import re
+from threading import Lock
+from time import monotonic
 from typing import Any
 
 import streamlit as st
@@ -330,7 +334,18 @@ def _tree_item_label(page: dict[str, Any]) -> str:
     return f"{status_dot} {_clean(page.get('title') or '위키', 60)}"
 
 
-def _render_tree_item(page: dict[str, Any], *, selected_page_id: str = "") -> str:
+def _edit_page(page: dict) -> None:
+    # 편집 동안 다른 세션이 목록을 갱신해도 저장·삭제 대상이 다른 문서로 바뀌면 안 된다.
+    st.session_state["_wiki_edit_page"] = page
+    st.session_state["wiki_editor_mode"] = "edit"
+
+
+def _open_page(page_id: str) -> None:
+    st.session_state["agent_wiki_selected_page_id"] = page_id
+    st.session_state["wiki_editor_mode"] = "read"
+
+
+def _render_tree_item(page: dict[str, Any], *, selected_page_id: str = "") -> None:
     """Obsidian 탐색기처럼 제목을 누르면 바로 열리는 한 줄짜리 트리 항목.
 
     유빈님 요청(2026-09-06): 위키 문서 보는 UI를 Obsidian 같은 노트 앱 스타일로
@@ -343,16 +358,14 @@ def _render_tree_item(page: dict[str, Any], *, selected_page_id: str = "") -> st
 
     page_id = str(page.get("id") or "")
     is_selected = page_id != "" and page_id == selected_page_id
-    if st.button(
+    st.button(
         _tree_item_label(page),
         key=f"wiki_tree_{page_id}",
         width="stretch",
         type="primary" if is_selected else "secondary",
-    ):
-        st.session_state["agent_wiki_selected_page_id"] = page_id
-        st.session_state["wiki_editor_mode"] = "read"
-        return page_id
-    return ""
+        on_click=_open_page,
+        args=(page_id,),
+    )
 
 
 def _verification_status(page: dict[str, Any]) -> str:
@@ -1021,16 +1034,23 @@ def _cached_context_section(fingerprint: tuple[int, str], *, query: str, surface
     return core_wiki.build_context_section(query=query, surface=surface, limit=limit)
 
 
-@st.cache_resource(ttl=300, max_entries=2, show_spinner=False)
-def _snapshot_for(signature: str) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], NormalizedPages]:
-    """wiki.list_pages/search_health/lint_pages 와 정규화한 페이지 — 전체 위키 스냅샷.
+@dataclass(frozen=True)
+class _WikiSnapshot:
+    signature: str
+    pages: list[dict]
+    by_id: dict[str, dict]
+    normalized: NormalizedPages
+    stats: dict
+    search_health: dict
+    lint: dict
+    built_at: float = field(default_factory=monotonic)
 
-    키는 위키 저장소 시그니처(events.jsonl·사용량 사이드카)라 수집·자동 병합이 저장소를
-    바꾸면 다음 rerun 에 바로 다시 읽는다. TTL 은 시그니처에 잡히지 않는 검색 색인 상태와
-    점검의 30일 기준 때문에 둔다. 실측(2026-12-11, 7,778 페이지, 프로파일러 기준): 30초
-    TTL 만 쓰던 때는 화면을 그리는 데만 30초가 넘어 매번 캐시가 만료됐고, 건강 지표·병합
-    이력·목록이 각자 전체를 다시 정규화해 서버에서 한 번 그릴 때 24초를 썼다.
-    """
+    @property
+    def fingerprint(self) -> tuple[int, str]:
+        return len(self.pages), self.signature
+
+
+def _snapshot_for(signature: str) -> _WikiSnapshot:
     # 돌려주는 객체는 모든 rerun 이 사본 없이 함께 읽는다(읽기 전용). st.cache_data 로 매번
     # 복원하면 이 크기에서 서버 기준 rerun 마다 2초였다. 화면 쪽 실수가 위키 모듈의 캐시까지
     # 번지지 않게 페이지는 따로 떠 둔다. pickle 왕복이 deepcopy 보다 빠르다.
@@ -1046,50 +1066,81 @@ def _snapshot_for(signature: str) -> tuple[list[dict[str, Any]], dict[str, Any],
         lint = core_wiki.lint_pages()
     except Exception:
         lint = {"issue_count": 0, "issues": []}
-    return pages_all, search_health, lint, _normalize_pages(pages_all)
+    return _WikiSnapshot(
+        signature, pages_all, {p["id"]: p for p in pages_all}, _normalize_pages(pages_all),
+        core_wiki.stats(), search_health, lint,
+    )
 
 
-def _wiki_snapshot() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], NormalizedPages]:
-    """(전체 페이지, 검색 상태, 점검, 정규화한 페이지). 캐시 객체 그대로이므로 고치지 않는다."""
-    return _snapshot_for(core_wiki._cache_storage_signature())
+# 첫 방문과 직접 변경 직후만 동기식이다. 백그라운드 작업은 화면·세션에 접근하지 않고
+# 완성본만 반환한다. clear() 뒤에는 이전 작업이 끝나도 새 저장소에 게시할 수 없다.
+_refresh_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wiki-refresh")
 
 
-def _cached_wiki_snapshot() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    return _wiki_snapshot()[:3]
+class _SnapshotCache:
+    def __init__(self) -> None:
+        self.current = _snapshot_for(core_wiki._cache_storage_signature())
+        self.lock = Lock()
+        self.pending: Future[_WikiSnapshot] | None = None
+        self.retry_at = 0.0
+
+    def read(self) -> _WikiSnapshot:
+        with self.lock:
+            signature = core_wiki._cache_storage_signature()
+            now = monotonic()
+            if self.pending is not None and self.pending.done():
+                finished, self.pending = self.pending, None
+                try:
+                    candidate = finished.result()
+                except Exception:
+                    logging.getLogger(__name__).exception("위키 갱신 실패: 이전 화면 유지")
+                    self.retry_at = now + 30
+                else:
+                    # 계산 중 다시 수집됐다면 서로 다른 시점의 지표와 문서를 섞지 않는다.
+                    if candidate.signature == signature:
+                        self.current = candidate
+            stale = self.current.signature != signature or now - self.current.built_at >= 300
+            if stale and self.pending is None and now >= self.retry_at:
+                self.retry_at = 0.0
+                self.pending = _refresh_pool.submit(_refresh_snapshot, signature)
+            return self.current
 
 
-# 이 세션에서 저장·삭제·승격한 직후에는 .clear() 로 비워 자기 변경이 바로 보이게 한다.
-_cached_wiki_snapshot.clear = _snapshot_for.clear
+def _refresh_snapshot(signature: str) -> _WikiSnapshot:
+    from dashboard import wiki_mesh
+
+    snapshot = _snapshot_for(signature)
+    if snapshot.pages and signature == core_wiki._cache_storage_signature():
+        wiki_mesh._warm_network(snapshot.pages, snapshot.fingerprint)
+    return snapshot
 
 
-def _wiki_stats() -> dict[str, Any]:
-    from agent_console import wiki
+@st.cache_resource(max_entries=1, show_spinner=False)
+def _cached_wiki_snapshot(root: str) -> _SnapshotCache:
+    return _SnapshotCache()
 
-    stats_fn = getattr(wiki, "stats", None)
-    if callable(stats_fn):
-        try:
-            return stats_fn()
-        except Exception:
-            pass
-    pages = []
-    try:
-        pages = wiki.list_pages(query="", surface="all", status="all", limit=10000)
-    except Exception:
-        pages = []
-    counter = Counter()
-    kind_counter = Counter()
-    latest = None
-    for page in pages:
-        counter[str(page.get("status") or "draft")] += 1
-        kind_counter[str(page.get("kind") or "note")] += 1
-        if latest is None or str(page.get("updated_at") or page.get("created_at") or "") > str(latest.get("updated_at") or latest.get("created_at") or ""):
-            latest = page
-    return {
-        "total": len(pages),
-        "status_counts": dict(counter),
-        "kind_counts": dict(kind_counter),
-        "latest": latest or {},
-    }
+
+def _snapshot_cache() -> _SnapshotCache:
+    return _cached_wiki_snapshot(str(core_wiki.shared_memory.shared_memory_dir()))
+
+
+@st.fragment(run_every=3)
+def _watch_snapshot(displayed_at: float) -> None:
+    # 위키를 벗어나면 Streamlit이 타이머를 없앤다. 전체 rerun은 교체 시 한 번만.
+    cache = _snapshot_cache()
+    if cache.read().built_at != displayed_at:
+        st.rerun(scope="app")
+    if cache.retry_at:
+        st.caption("위키 갱신에 실패해 이전 내용을 표시합니다. 잠시 후 다시 시도합니다.")
+    elif cache.pending is not None:
+        st.caption("새 위키를 불러오는 동안 이전 내용을 표시합니다.")
+
+
+def _wiki_snapshot(*, watch: bool = False) -> _WikiSnapshot:
+    snapshot = _snapshot_cache().read()
+    if watch:
+        _watch_snapshot(snapshot.built_at)
+    return snapshot
 
 
 WIKI_STATUS_LABELS = (("draft", "초안"), ("reviewed", "검토"), ("stable", "안정"), ("archived", "보관"))
@@ -1128,11 +1179,13 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
         st.session_state["agent_wiki_selected_page_id"] = str(wiki_target)[:200]
         st.session_state["wiki_editor_mode"] = "read"
 
-    stats = _wiki_stats()
-    render_wiki_status_metrics(stats)
-
-    pages_all, search_health, lint, normalized = _wiki_snapshot()
-    health = build_wiki_health_model(normalized, search_health=search_health, lint=lint)
+    editing = st.session_state.get("wiki_editor_mode") == "edit"
+    if not editing:
+        st.session_state.pop("_wiki_edit_page", None)
+    snapshot = _wiki_snapshot(watch=not editing)
+    render_wiki_status_metrics(snapshot.stats)
+    pages_all, normalized = snapshot.pages, snapshot.normalized
+    health = build_wiki_health_model(normalized, search_health=snapshot.search_health, lint=snapshot.lint)
 
     hcols = st.columns(6)
     hcols[0].metric("검색", option_label({"qmd": "검색 색인", "fallback": "기본 검색"}, str(health.get("provider") or "fallback")))
@@ -1196,8 +1249,18 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
     )
     status_filter = status_map.get(status_sel, "active")
 
-    selected_page_id = st.session_state.get("agent_wiki_selected_page_id", "")
-    graph_selected = wiki_mesh.render_wiki_mesh(
+    # 트리·그래프 콜백은 스크립트 실행 전에 선택을 확정한다. 최초 선택과 삭제 후 대체
+    # 선택까지 포함해 그래프·탐색기·본문이 이 모델 하나를 읽는다.
+    browser = build_browser_model(
+        normalized,
+        selected_page_id=st.session_state.get("agent_wiki_selected_page_id", ""),
+        query=query,
+        surface=surface_filter,
+        status=status_filter,
+    )
+    selected_page_id = browser.get("selected_id") or ""
+    st.session_state["agent_wiki_selected_page_id"] = selected_page_id
+    wiki_mesh.render_wiki_mesh(
         pages_all,
         selected_page_id=selected_page_id,
         query=query,
@@ -1206,33 +1269,16 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
         depth=int(st.session_state.get("agent_wiki_graph_depth", 2)),
         max_nodes=None,
         key="agent_wiki_graph",
+        fingerprint=snapshot.fingerprint,
     )
-    if graph_selected:
-        selected_page_id = graph_selected
-        st.session_state["agent_wiki_selected_page_id"] = selected_page_id
-
-    browser = build_browser_model(
-        normalized,
-        selected_page_id=selected_page_id,
-        query=query,
-        surface=surface_filter,
-        status=status_filter,
-    )
-    if browser.get("selected_id"):
-        selected_page_id = browser["selected_id"]
-        st.session_state["agent_wiki_selected_page_id"] = selected_page_id
 
     # Obsidian 식 3단 레이아웃 — 좌측 탐색기(파일 트리) · 가운데 문서(읽기/편집
     # 토글, 한 페이지에서 전환) · 우측 백링크·태그·병합 이력 사이드바.
     left, center, right = st.columns([0.75, 1.9, 0.75], gap="large")
-    load_selected_id = ""
     with left:
         header_col, new_col = st.columns([2, 1])
         header_col.markdown("##### 탐색기")
-        if new_col.button("+ 새 글", key="wiki_new_page", width="stretch"):
-            st.session_state.pop("agent_wiki_selected_page_id", None)
-            st.session_state["wiki_editor_mode"] = "edit"
-            st.rerun()
+        new_col.button("+ 새 글", key="wiki_new_page", width="stretch", on_click=_edit_page, args=({},))
         st.caption(f"{browser.get('visible_count', 0)}개 · {len(browser.get('groups') or [])}개 그룹")
         groups = browser.get("groups") or []
         visible = browser.get("visible") or []
@@ -1262,14 +1308,10 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
                     label = f"📁 {option_label(SURFACE_LABELS, surf)} · {len(surf_pages)}"
                     with st.expander(label, expanded=True):
                         for page in surf_pages:
-                            loaded = _render_tree_item(page, selected_page_id=selected_page_id)
-                            if loaded:
-                                load_selected_id = loaded
+                            _render_tree_item(page, selected_page_id=selected_page_id)
             else:
                 for page in page_items:
-                    loaded = _render_tree_item(page, selected_page_id=selected_page_id)
-                    if loaded:
-                        load_selected_id = loaded
+                    _render_tree_item(page, selected_page_id=selected_page_id)
             if paged["total_pages"] > 1:
                 p_prev, p_info, p_next = st.columns([1, 1.2, 1])
                 if p_prev.button("◀ 이전", key="wiki_page_prev", disabled=paged["page"] <= 1, width="stretch"):
@@ -1282,52 +1324,31 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
         else:
             st.info("필터에 맞는 위키가 없습니다.")
 
-    if load_selected_id:
-        selected_page_id = load_selected_id
-        st.session_state["agent_wiki_selected_page_id"] = selected_page_id
-        browser = build_browser_model(
-            normalized,
-            selected_page_id=selected_page_id,
-            query=query,
-            surface=surface_filter,
-            status=status_filter,
-        )
-        if browser.get("selected_id"):
-            selected_page_id = browser["selected_id"]
-            st.session_state["agent_wiki_selected_page_id"] = selected_page_id
-
-    corpus_fingerprint = wiki_mesh._corpus_fingerprint(pages_all)
+    corpus_fingerprint = snapshot.fingerprint
     editor_mode = str(st.session_state.get("wiki_editor_mode") or "read")
     browser_selected = browser.get("selected") or {}
     preview_page = browser_selected
     if not preview_page.get("body") and selected_page_id:
         preview_page = wiki.get_page(selected_page_id) or browser_selected
-    prompt_preview = ""
-    evidence: dict[str, Any] = {}
-    if preview_page:
-        prompt_preview = _cached_context_section(
-            corpus_fingerprint,
-            query=query or preview_page.get("title", ""),
-            surface=str(preview_page.get("surface") or surface_filter or surface),
-            limit=4,
-        )
-        evidence = build_selected_evidence_model(preview_page, context_section=prompt_preview)
+    evidence = build_selected_evidence_model(preview_page) if preview_page else {}
 
     with center:
         title_col, mode_col = st.columns([3, 1])
         title_col.markdown("##### 문서 읽기" if editor_mode == "read" else "##### 문서 편집")
         if preview_page or editor_mode == "edit":
             toggle_label = "편집" if editor_mode == "read" else "읽기로"
-            if mode_col.button(toggle_label, key="wiki_mode_toggle", width="stretch"):
-                st.session_state["wiki_editor_mode"] = "edit" if editor_mode == "read" else "read"
-                st.rerun()
+            mode_col.button(
+                toggle_label, key="wiki_mode_toggle", width="stretch",
+                on_click=_edit_page if editor_mode == "read" else _open_page,
+                args=(preview_page if editor_mode == "read" else selected_page_id,),
+            )
 
         if editor_mode == "read":
             if not preview_page:
                 st.info("왼쪽 탐색기에서 페이지를 선택해 보세요.")
             else:
                 page_id = str(preview_page.get("id") or "")
-                listed = next((page for page in pages_all if str(page.get("id") or "") == page_id), None)
+                listed = snapshot.by_id.get(page_id)
                 # 목록 항목(링크·태그 원본)을 쓰되, 본문 없는 목록 스텁이면 get_page 로 읽은 전체 문서를 쓴다.
                 source_page = listed if listed and listed.get("body") else preview_page
                 article = wiki_article.build_article(
@@ -1356,13 +1377,20 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
                             for item in evidence["open_questions"][:6]:
                                 st.markdown(f"- {item}")
 
-                    with st.expander("프롬프트 주입 참고", expanded=False):
-                        if evidence.get("prompt_preview"):
-                            st.code(evidence["prompt_preview"], language="text")
+                    preview = st.expander("프롬프트 주입 참고", on_change="rerun")
+                    if preview.open:
+                        section = _cached_context_section(
+                            corpus_fingerprint,
+                            query=query or preview_page.get("title", ""),
+                            surface=str(preview_page.get("surface") or surface_filter or surface),
+                            limit=4,
+                        )
+                        if section:
+                            preview.code(section, language="text")
                         else:
-                            st.caption("현재 필터로 주입될 위키 지식이 없습니다.")
+                            preview.caption("현재 필터로 주입될 위키 지식이 없습니다.")
         else:
-            editor_page = preview_page or {}
+            editor_page = st.session_state.get("_wiki_edit_page", preview_page)
             default_page = editor_page or {"title": query[:80] or "새 위키 페이지", "surface": surface if surface != "all" else "market", "kind": "note", "status": "draft", "tags": [], "summary": "", "body": "", "source_refs": [], "confidence": 0.7}
             with st.form("wiki_editor", clear_on_submit=False):
                 title = st.text_input("제목", value=default_page.get("title", ""))
@@ -1453,13 +1481,16 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
             if evidence.get("merge_history") or evidence.get("merged_into"):
                 st.markdown("###### 병합/아카이브 기록")
                 if evidence.get("merged_into"):
-                    st.caption(f"이 문서는 {page_display_name(evidence['merged_into'])}에 병합되어 보관 중입니다.")
+                    st.caption(f"이 문서는 {page_display_name(evidence['merged_into'], lookup=snapshot.by_id.get)}에 병합되어 보관 중입니다.")
                 for event in evidence.get("merge_history") or []:
-                    st.caption(merge_event_caption(event))
+                    st.caption(merge_event_caption(event, lookup=snapshot.by_id.get))
                     if event.get("reason"):
                         st.write(event["reason"])
 
-            split_children = wiki.split_children_for_page(preview_page)
+            split_children = [
+                child for child_id in wiki.split_child_ids(preview_page, pages=pages_all)
+                if (child := snapshot.by_id.get(child_id)) and child.get("status") != "archived"
+            ]
             if split_children:
                 st.markdown("###### 분할된 세부 문서")
                 for child in split_children[:6]:
@@ -1498,7 +1529,8 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
         else:
             st.caption("현재 대화 기록이 없어 승격할 항목이 없습니다.")
 
-        with st.expander("위키가 챗봇에 들어가는 방식", expanded=False):
+        injection = st.expander("위키가 챗봇에 들어가는 방식", on_change="rerun")
+        if injection.open:
             section = _cached_context_section(
                 corpus_fingerprint,
                 query=query or (preview_page.get("title", "") if preview_page else ""),
@@ -1506,6 +1538,6 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
                 limit=4,
             )
             if section:
-                st.code(section, language="text")
+                injection.code(section, language="text")
             else:
-                st.caption("아직 노출할 위키 지식이 없습니다.")
+                injection.caption("아직 노출할 위키 지식이 없습니다.")

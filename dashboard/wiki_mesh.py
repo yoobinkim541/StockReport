@@ -1301,7 +1301,8 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
         damping: 0.90,
         avoidOverlap: 0.65
       }},
-      stabilization: {{ iterations: 160, fit: true }}
+      // 큰 그래프를 교체할 때도 다음 클릭을 처리할 수 있도록 배치를 쪼갠다.
+      stabilization: {{ iterations: 160, updateInterval: NODES.length > {_FORCE_LAYOUT_MAX_NODES} ? 1 : 50, fit: true }}
     }},
     interaction: {{
       hover: true,
@@ -1337,13 +1338,22 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
   network.on("dragEnd", (params) => {{
     (params.nodes || []).forEach(clampNode);
   }});
-  setInterval(() => {{
+  function syncSelection() {{
     const next = selectedInPage();
     if (next === shown) return;
     const restyle = NODES.filter((n) => n.id === shown || n.id === next);
     shown = next;
     nodes.update(restyle.map((n) => Object.assign({{id: n.id}}, selectionStyle(n, n.id === shown))));
-  }}, 300);
+  }}
+  // Streamlit은 속성만 바꾸거나 마크다운 요소를 통째로 교체할 수 있다.
+  if (window.parent !== window) {{
+    const observer = new MutationObserver(syncSelection);
+    observer.observe(window.parent.document.body, {{
+      subtree: true, childList: true, attributeFilter: ["data-wiki-mesh-selected"]
+    }});
+    window.addEventListener("pagehide", () => observer.disconnect(), {{once: true}});
+    syncSelection();
+  }}
 </script>
 </body>
 </html>'''
@@ -1357,6 +1367,22 @@ def mesh_stats_caption(node_count: int, link_count: int, group_count: int, surfa
     )
 
 
+def _warm_network(pages: list[dict], fingerprint: tuple[int, str]) -> None:
+    """새 스냅샷을 공개하기 전에 기본 드래그 화면의 두 읽기 전용 캐시를 채운다."""
+    options = dict(query="", surface="all", status="active", depth=2)
+    model = _cached_graph_model(
+        pages, fingerprint, selected_page_id="", **options, max_nodes=None, layout=False,
+    )
+    _cached_network_html(model, fingerprint, **options)
+
+
+def _select_plotly_node(key: str) -> None:
+    chosen = _extract_selected_page_id(st.session_state.get(key))
+    if chosen:
+        st.session_state["agent_wiki_selected_page_id"] = chosen
+        st.session_state["wiki_editor_mode"] = "read"
+
+
 def render_wiki_mesh(
     pages: Iterable[dict[str, Any]],
     *,
@@ -1367,6 +1393,7 @@ def render_wiki_mesh(
     depth: int = 2,
     max_nodes: int | None = None,
     key: str = "agent_wiki_mesh",
+    fingerprint: tuple[int, str] | None = None,
 ) -> str:
     import streamlit as st
 
@@ -1389,8 +1416,9 @@ def render_wiki_mesh(
     # 노드를 전부 싣는 드래그 화면은 선택 없는 모델 하나를 쓰고 선택 표시는 브라우저가 위 표식을 읽어 바꾼다.
     # 선택마다 문서가 달라지면 iframe 이 새로 만들어져 3,512 노드 재배치로 브라우저가 5.4초 멈췄다(2026-12-11 실측).
     toggle_key = f"{key}_drag_drop_toggle"
-    pages_list = list(pages)
-    fingerprint = _corpus_fingerprint(pages_list)
+    pages_list = pages if isinstance(pages, list) else list(pages)
+    if fingerprint is None:
+        fingerprint = _corpus_fingerprint(pages_list)
     selection_free = bool(st.session_state.get(toggle_key, True)) and (max_nodes is None or int(max_nodes) <= 0)
     model = _cached_graph_model(
         pages_list,
@@ -1448,18 +1476,12 @@ def render_wiki_mesh(
         return selected_page_id or (model.get("selected_id") or "")
 
     fig = _build_figure({**model, "selected_id": selected_page_id})
-    event = st.plotly_chart(
+    st.plotly_chart(
         fig,
         key=key,
-        on_select="rerun",
+        on_select=lambda: _select_plotly_node(key),
         selection_mode="points",
         width="stretch",
         config={"displayModeBar": True, "scrollZoom": True},
     )
-    chosen = _extract_selected_page_id(event)
-    if chosen:
-        st.session_state["agent_wiki_selected_page_id"] = chosen
-        return chosen
-    if selected_page_id:
-        return selected_page_id
-    return model.get("selected_id") or ""
+    return selected_page_id or model.get("selected_id") or ""

@@ -49,8 +49,8 @@ def render():
 
     section = _section_control()
     if section == "인사이트":
-        pages_all, _, _ = wiki_browser._cached_wiki_snapshot()
-        wiki_ontology_view.render_section(pages_all, on_open=open_document)
+        snapshot = wiki_browser._wiki_snapshot(watch=True)
+        wiki_ontology_view.render_section(snapshot.pages, on_open=open_document)
     elif section == "관리":
         _management_section(proposals)
     else:
@@ -152,8 +152,8 @@ def _management_section(proposals: list[dict]) -> None:
     _pipeline_health_panel()
     _retrieval_telemetry_panel()
 
-    _, search_health, lint, normalized = wiki_browser._wiki_snapshot()
-    health = build_wiki_health_model(normalized, search_health=search_health, lint=lint)
+    snapshot = wiki_browser._wiki_snapshot(watch=True)
+    health = build_wiki_health_model(snapshot.normalized, search_health=snapshot.search_health, lint=snapshot.lint)
 
     surface_counts = health.get("surface_counts") or {}
     if surface_counts:
