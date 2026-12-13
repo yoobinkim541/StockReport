@@ -39,15 +39,35 @@ WIKI_STYLE = """<style>
 .st-key-wiki_workspace [class*="st-key-onto_open_"] button:hover p {text-decoration:underline; text-underline-offset:4px}
 .st-key-wiki_workspace [class*="st-key-wiki_insight_"] [data-testid=stCaptionContainer] {margin-top:8px}
 .st-key-wiki_workspace .st-key-wiki_reader {
-  position:fixed!important; z-index:900; top:64px; bottom:16px; right:16px;
-  width:clamp(416px,36vw,600px)!important; max-width:calc(100vw - 32px)!important; height:auto!important;
-  padding:0 24px 24px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+  position:fixed!important; z-index:900; top:min(64px,8dvh); right:16px;
+  width:clamp(416px,36vw,600px)!important; max-width:100vw!important; height:82dvh!important;
+  padding:0; overflow:hidden; box-sizing:border-box;
   background:var(--tn-panel,var(--background-color,Canvas))!important; color:var(--tn-text,inherit);
   box-shadow:0 8px 32px #0002; border:1px solid var(--wk-line); border-radius:16px;
 }
-.st-key-wiki_reader_bar {position:sticky!important; top:0; z-index:2; background:var(--tn-panel,var(--background-color,Canvas));
-  padding:12px 0; border-bottom:1px solid var(--wk-line); flex-wrap:nowrap!important}
-.st-key-wiki_reader_bar .wk-context {font-weight:600; line-height:1.5; font-size:14px; overflow-wrap:anywhere}
+.st-key-wiki_reader_bar {padding:12px 20px; border-bottom:1px solid var(--wk-line); flex-wrap:nowrap!important;
+  touch-action:none; cursor:grab; user-select:none; flex-shrink:0}
+.st-key-wiki_reader_bar .wk-context {font-weight:600; line-height:1.5; font-size:14px; overflow-wrap:anywhere;
+  padding-left:20px; position:relative; cursor:inherit}
+.st-key-wiki_reader_bar .wk-context::before {content:""; position:absolute; left:0; top:calc(50% - 8px);
+  width:4px; height:16px; border-inline:3px dotted var(--wk-muted); box-sizing:content-box}
+.st-key-wiki_reader_bar .wk-context:focus-visible {outline:2px solid var(--wk-accent); outline-offset:4px}
+.st-key-wiki_reader > [data-testid=stLayoutWrapper]:has(> .st-key-wiki_reader_body) {min-height:0; flex:1 1 auto!important}
+.st-key-wiki_reader_body {min-height:0!important; height:100%!important; padding:0 20px 24px;
+  overflow:auto!important; overscroll-behavior:contain; scrollbar-width:thin}
+.st-key-wiki_reader[data-dragging] {user-select:none}
+.st-key-wiki_reader[data-dragging="move"] .st-key-wiki_reader_bar {cursor:grabbing}
+.st-key-wiki_reader .wk-grip {position:absolute; z-index:3; touch-action:none; user-select:none}
+.wk-grip[data-edge^=n] {top:0}
+.wk-grip[data-edge^=s] {bottom:0}
+.wk-grip[data-edge$=e] {right:0}
+.wk-grip[data-edge$=w] {left:0}
+.wk-grip:is([data-edge=n],[data-edge=s]) {height:8px; left:20px; right:20px}
+.wk-grip:is([data-edge=e],[data-edge=w]) {width:6px; top:20px; bottom:20px}
+.wk-grip:is([data-edge=nw],[data-edge=ne],[data-edge=sw],[data-edge=se]) {width:24px; height:24px}
+.wk-grip[data-edge=se]::after,.wk-grip[data-edge=sw]::after {content:""; position:absolute; inset:4px 8px 8px 4px;
+  border:solid var(--wk-muted); border-width:0 2px 2px 0; border-radius:0 0 6px 0}
+.wk-grip[data-edge=sw]::after {transform:scaleX(-1); inset:4px 4px 8px 8px}
 .st-key-wiki_reader_bar .st-key-wiki_reader_close {flex-shrink:0!important}
 .st-key-wiki_mode_toggle {scroll-margin-top:80px}
 .st-key-wiki_workspace :is(.st-key-wiki_reader,.st-key-wiki_article) {overflow-wrap:anywhere; word-break:keep-all}
@@ -60,11 +80,16 @@ WIKI_STYLE = """<style>
 .st-key-wiki_workspace .wk-infobox th {width:28%; white-space:normal}
 .st-key-wiki_reader .wk-refs li {scroll-margin:96px}
 @media (max-width:760px) {
-  .st-key-wiki_workspace .st-key-wiki_reader {inset:auto 0 0; width:100vw!important; max-width:100vw!important;
-    height:82dvh!important; border-radius:16px 16px 0 0; padding:0 16px calc(16px + env(safe-area-inset-bottom))}
+  .st-key-wiki_workspace .st-key-wiki_reader {inset:auto 0 0; width:100vw!important; border-radius:16px 16px 0 0}
+  .st-key-wiki_reader_body {padding:0 16px calc(24px + env(safe-area-inset-bottom))}
+  .st-key-wiki_reader_bar {padding-inline:16px}
   .st-key-wiki_heading {gap:8px!important}
   .st-key-wiki_heading h1.wk-heading {font-size:20px!important; padding-right:4px!important}
   .st-key-wiki_workspace [data-testid=stHorizontalBlock]:has([data-testid=stMetric]) > [data-testid=stColumn] {min-width:40%!important; flex:1 1 40%!important}
   .wk-tally {gap:4px 12px}
+}
+.st-key-wiki_workspace .st-key-wiki_reader[data-placed] {
+  inset:var(--wk-y) auto auto var(--wk-x)!important; width:var(--wk-w)!important; height:var(--wk-h)!important;
+  border-radius:16px;
 }
 </style>"""

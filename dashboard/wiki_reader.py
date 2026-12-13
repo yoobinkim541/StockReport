@@ -30,6 +30,103 @@ export default function({setTriggerValue, data}) {
     event.preventDefault();
     send('page:' + new URL(link.href).searchParams.get('wiki'));
   }, opts);
+  // Geometry belongs to this browser tab. A fragment remount must not reset it
+  // or send a Streamlit event on every pointer movement.
+  const layouts = window[Symbol.for('stock-report.wiki-layouts')] ??= {};
+  const mode = () => matchMedia('(max-width:760px)').matches ? 'mobile' : 'desktop';
+  const clamp = (n, lo, hi) => Math.max(lo, Math.min(n, hi));
+  let panel, drag;
+  function place(rect) {
+    if (!rect) {
+      delete panel.dataset.placed;
+      return;
+    }
+    const width = Math.min(rect.width, innerWidth);
+    const height = Math.min(rect.height, innerHeight);
+    const x = clamp(rect.x, 0, innerWidth - width);
+    const y = clamp(rect.y, 0, innerHeight - height);
+    panel.style.setProperty('--wk-x', `${x}px`);
+    panel.style.setProperty('--wk-y', `${y}px`);
+    panel.style.setProperty('--wk-w', `${width}px`);
+    panel.style.setProperty('--wk-h', `${height}px`);
+    panel.dataset.placed = '';
+  }
+  function adjust(rect, edge, dx, dy) {
+    let {x, y, width, height, right, bottom} = rect;
+    if (!edge) {
+      x += dx;
+      y += dy;
+    } else {
+      const minW = Math.min(320, width), minH = Math.min(240, height);
+      if (edge.includes('w')) x = clamp(x + dx, 0, right - minW);
+      if (edge.includes('n')) y = clamp(y + dy, 0, bottom - minH);
+      if (edge.includes('e')) right = clamp(right + dx, x + minW, innerWidth);
+      if (edge.includes('s')) bottom = clamp(bottom + dy, y + minH, innerHeight);
+      width = right - x;
+      height = bottom - y;
+    }
+    place({x, y, width, height});
+  }
+  function reset() {
+    delete layouts[mode()];
+    place(null);
+  }
+  function finish() {
+    if (!drag) return;
+    const {id, handle} = drag;
+    drag = null;
+    delete panel.dataset.dragging;
+    if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id);
+    if (panel.hasAttribute('data-placed')) layouts[mode()] = panel.getBoundingClientRect();
+  }
+  function mount(next) {
+    finish();
+    panel = next;
+    if (!panel) return;
+    place(layouts[mode()]);
+    if (!panel.querySelector('.wk-grip')) {
+      for (const edge of ['n','s','w','e','nw','ne','sw','se']) {
+        const handle = document.createElement('span');
+        handle.className = 'wk-grip';
+        handle.dataset.edge = edge;
+        handle.style.cursor = edge + '-resize';
+        handle.title = '드래그로 크기 조절';
+        panel.append(handle);
+      }
+    }
+    const on = (name, fn) => panel.addEventListener(name, fn, opts);
+    const isBar = target => target.closest('.st-key-wiki_reader_bar') && !target.closest('button');
+    on('pointerdown', e => {
+      const edge = e.target.dataset.edge;
+      if (!e.isPrimary || e.button !== 0 || drag || (!edge && !isBar(e.target))) return;
+      const handle = e.target;
+      handle.setPointerCapture(e.pointerId);
+      drag = {handle, id:e.pointerId, edge, x:e.clientX, y:e.clientY, rect:panel.getBoundingClientRect()};
+      panel.dataset.dragging = edge || 'move';
+    });
+    on('pointermove', e => {
+      if (drag?.id === e.pointerId) adjust(drag.rect, drag.edge, e.clientX-drag.x, e.clientY-drag.y);
+    });
+    on('lostpointercapture', e => { if (drag?.id === e.pointerId) finish(); });
+    on('dblclick', e => { if (isBar(e.target)) reset(); });
+    on('keydown', e => {
+      if (!e.target.matches('.wk-context')) return;
+      if (e.key === 'Home') reset();
+      else {
+        const delta = {ArrowLeft:[-16,0], ArrowRight:[16,0], ArrowUp:[0,-16], ArrowDown:[0,16]}[e.key];
+        if (!delta) return;
+        adjust(panel.getBoundingClientRect(), e.shiftKey ? 'se' : '', ...delta);
+        layouts[mode()] = panel.getBoundingClientRect();
+      }
+      e.preventDefault();
+    });
+  }
+  window.addEventListener('resize', () => {
+    if (panel) {
+      finish();
+      place(layouts[mode()]);
+    }
+  }, opts);
   // The document section can still be rendering after a transfer from the graph.
   let jump = data.jump;
   function syncReader() {
@@ -40,17 +137,20 @@ export default function({setTriggerValue, data}) {
         jump = false;
       }
     }
-    const panel = document.querySelector('.st-key-wiki_reader');
-    const article = panel?.querySelector('[class*="st-key-wiki_reading_"]');
-    if (article && panel.dataset.article !== article.className) {
-      panel.dataset.article = article.className;
-      panel.scrollTop = 0;
+    const next = document.querySelector('.st-key-wiki_reader');
+    if (next !== panel) mount(next);
+    const body = panel?.querySelector('.st-key-wiki_reader_body');
+    const article = body?.querySelector('[class*="st-key-wiki_reading_"]');
+    if (article && body.dataset.article !== article.className) {
+      body.dataset.article = article.className;
+      body.scrollTop = 0;
     }
   }
   syncReader();
   const observer = new MutationObserver(syncReader);
   observer.observe(document.body, {childList:true, subtree:true});
   const dispose = () => {
+    finish();
     controller.abort();
     observer.disconnect();
     if (window[subscription] === dispose) delete window[subscription];
@@ -131,8 +231,17 @@ def render(on_open) -> None:
     with st.container(key="wiki_reader", gap="small"):
         with st.container(key="wiki_reader_bar", horizontal=True, vertical_alignment="center",
                           horizontal_alignment="distribute"):
-            st.markdown(f'<div class="wk-context" role="status">{escape(title)}</div>', unsafe_allow_html=True)
+            st.markdown(
+                '<div class="wk-context" role="status" tabindex="0" '
+                'title="드래그 또는 방향키로 이동 · Shift+방향키로 크기 조절 · 더블클릭 또는 Home으로 초기화">'
+                f'{escape(title)}</div>', unsafe_allow_html=True,
+            )
             st.button("닫기", icon=":material/close:", key="wiki_reader_close", on_click=close, help="닫기 (Esc)")
+        _render_body(options, kind, target, snapshot, ontology, on_open)
+
+
+def _render_body(options, kind, target, snapshot, ontology, on_open) -> None:
+    with st.container(key="wiki_reader_body"):
         if not options:
             st.info("현재 위키에서 연결된 문서를 찾지 못했습니다. 다른 항목을 선택해 주세요.")
             return
