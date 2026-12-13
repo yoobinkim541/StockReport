@@ -72,6 +72,33 @@ def test_relation_network_html_embeds_typed_edges_without_breaking_out_of_script
     assert {node["id"] for node in focused_data["nodes"]} == {"institution:opec", "asset:crude-oil"}
 
 
+def test_reader_prefers_current_insight_then_recent_distinct_entity_sources():
+    from dashboard.wiki_reader import reading_options
+
+    ontology, pages = _ontology()
+    by_id = {page["id"]: page for page in pages}
+    for key, status in [("old", "archived"), ("insight", "draft")]:
+        by_id[key] = {"id": key, "kind": "insight", "tags": ["entity:asset:crude-oil"], "status": status}
+    title, choices = reading_options(ontology, by_id, "entity", "asset:crude-oil")
+    assert title == "원유"
+    assert list(choices) == ["insight", "p3", "p2", "p1"]
+    assert list(reading_options(ontology, by_id, "entity", "region:iran")[1]) == ["p2", "p1"]
+
+
+def test_reader_keeps_opposing_sources_separate_and_never_substitutes_missing_page():
+    from dashboard.wiki_reader import reading_options
+
+    ontology, pages = _ontology()
+    by_id = {page["id"]: page for page in pages}
+    edge = next(r for r in ontology["relations"] if r["from"] == "region:iran")
+    edge["counter"] = [["p3", "a"], ["p1", "b"], ["removed", "d"]]
+    title, choices = reading_options(ontology, by_id, "relation", edge["id"])
+    assert "이란" in title and "원유" in title
+    assert choices == {"p2": "근거", "p1": "근거·반대 근거", "p3": "반대 근거"}
+    for kind in ("entity", "relation", "page"):
+        assert not reading_options(ontology, by_id, kind, "removed")[1]
+
+
 def test_health_check_flags_lagging_index_and_stale_ontology(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_CONSOLE_WIKI_ARTIFACTS_DIR", str(tmp_path))
     from reports import wiki_health_check as health

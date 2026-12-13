@@ -755,7 +755,9 @@ def build_wiki_graph_model(
     groups: list[dict[str, Any]] = []
     by_theme: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for node in nodes:
-        by_theme[core_wiki._index_category(node)].append(node)
+        theme = core_wiki._index_category(node)
+        node["theme_color"] = THEME_COLORS.get(theme, "#94a3b8")
+        by_theme[theme].append(node)
     for theme_name, theme_nodes in sorted(by_theme.items(), key=lambda x: -len(x[1])):
         coords = [positions.get(node["id"]) for node in theme_nodes if positions.get(node["id"]) is not None]
         centroid = (
@@ -1176,7 +1178,7 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
             "s": label_for("surface", n.get("surface")),
             "st": label_for("status", n.get("status")),
             "d": int(n.get("degree", 0)),
-            "c": n.get("surface_color") or "#38bdf8",
+            "c": n.get("theme_color") or n.get("surface_color") or "#38bdf8",
         }
         if label != title:
             node["l"] = label
@@ -1203,13 +1205,13 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
       width: 100%; height: 100%; background: transparent;
     }}
     .hint {{
-      position: absolute; bottom: 12px; left: 16px; color: rgba(249, 250, 251, 0.55);
-      font-family: Pretendard, sans-serif; font-size: 11px; pointer-events: none; z-index: 10;
+      position: absolute; bottom: 12px; left: 16px; padding: 4px 8px; border-radius: 8px;
+      font: 12px/1.5 Pretendard, sans-serif; pointer-events: none; z-index: 10;
     }}
   </style>
 </head>
 <body>
-<div class="hint">노드를 드래그해 옮길 수 있습니다. 화면 밖으로는 나가지 않습니다.</div>
+<div class="hint">노드 선택으로 문서 읽기 · 드래그로 이동 · 휠로 확대</div>
 <div id="network"></div>
 <script type="text/javascript">
   const INITIAL_SELECTED = {script_json(selected_id)};
@@ -1222,23 +1224,23 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
     return INITIAL_SELECTED;
   }}
   let shown = selectedInPage();
+  const NODES = {script_json(compact_nodes)};
+  const dense = NODES.length > {_FORCE_LAYOUT_MAX_NODES};
   const selectionStyle = (n, selected) => ({{
     color: {{
       background: n.c,
       border: selected ? "#ffffff" : "rgba(255,255,255,0.45)",
       highlight: {{background: "#f59e0b", border: "#ffffff"}}
     }},
-    size: 14 + Math.min(22, n.d * 1.6) + (selected ? 10 : 0),
+    size: (dense ? 5 + Math.min(11, n.d * .35) : 14 + Math.min(22, n.d * 1.6)) + (selected ? 10 : 0),
     borderWidth: selected ? 3.0 : 1.4
   }});
-  const NODES = {script_json(compact_nodes)};
   const EDGES = {script_json(compact_edges)};
   const endpoint = (ref) => (typeof ref === "number" ? NODES[ref].id : ref);
   const nodes = new vis.DataSet(NODES.map((n) => Object.assign({{
     id: n.id,
     label: n.l === undefined ? n.t : n.l,
-    title: "<div style='font-family:sans-serif;padding:6px;line-height:1.4;'><b>" + n.t + "</b><br>"
-      + "<span style='color:#38bdf8;'>화면: " + n.s + "</span><br>상태: " + n.st + "<br>연결: " + n.d + "개</div>",
+    title: [n.t, n.s, n.st, '연결 ' + n.d + '개'].join(' · ').replaceAll('&', '&amp;').replaceAll('<', '&lt;'),
     font: {{
       color: "#f8fafc", size: 12, face: "Pretendard, -apple-system, sans-serif",
       strokeWidth: 2, strokeColor: "#191f28"
@@ -1247,7 +1249,7 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
   const edges = new vis.DataSet(EDGES.map((e) => ({{
     from: endpoint(e[0]),
     to: endpoint(e[1]),
-    color: {{color: e[2] ? "rgba(56, 189, 248, 0.42)" : "rgba(148, 163, 184, 0.16)", highlight: "#f59e0b"}},
+    color: {{color: e[2] ? "rgba(56,189,248,.36)" : (dense ? "rgba(148,163,184,.04)" : "rgba(148,163,184,.2)"), highlight: "#3182f6"}},
     width: e[2] ? 1.8 : 0.8
   }})));
   const container = document.getElementById('network');
@@ -1278,6 +1280,7 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
     return {{bg: bg, fg: fg}};
   }}
   const chrome = pageChrome();
+  Object.assign(document.querySelector('.hint').style, {{background:chrome.bg, color:chrome.fg}});
   nodes.update(nodes.get().map((n) => ({{
     id: n.id,
     font: Object.assign({{}}, n.font, {{color: chrome.fg, strokeColor: chrome.bg}})
@@ -1314,6 +1317,36 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
   }};
   container.style.visibility = "hidden";
   const network = new vis.Network(container, data, options);
+  const read = detail => parent.dispatchEvent(new CustomEvent('wiki:read', {{detail}}));
+  network.on('click', params => {{
+    if (params.nodes.length) read('page:' + params.nodes[0]);
+  }});
+  document.addEventListener('keydown', e => {{ if (e.key === 'Escape') read('close'); }});
+  // At the overview scale vis hides all labels. Keep just the active one readable.
+  network.on('afterDrawing', ctx => {{
+    const id = network.getSelectedNodes()[0] || shown;
+    if (!id || !nodes.get(id) || network.getScale() >= .7) return;
+    const point = network.getPosition(id);
+    const position = network.canvasToDOM(point);
+    const label = nodes.get(id).label;
+    const scale = network.getScale();
+    ctx.save();
+    ctx.translate(point.x, point.y);
+    ctx.scale(1/scale,1/scale);
+    ctx.font = '500 13px Pretendard, sans-serif';
+    const width = ctx.measureText(label).width + 16;
+    const x = Math.max(4-position.x, Math.min(-width/2, container.clientWidth-position.x-width-4));
+    const y = position.y > 56 ? -44 : 16;
+    ctx.fillStyle = chrome.fg;
+    ctx.beginPath(); ctx.arc(0,0,6,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#3182f6';
+    ctx.beginPath(); ctx.arc(0,0,4,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = chrome.bg;
+    ctx.beginPath(); ctx.roundRect(x,y,width,28,8); ctx.fill();
+    ctx.strokeStyle = '#3182f6'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = chrome.fg; ctx.fillText(label,x+8,y+19);
+    ctx.restore();
+  }});
   const PAD = 36;
   function clampNode(id) {{
     const pos = network.getPositions([id])[id];
@@ -1327,7 +1360,10 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
       nodes.update({{id: id, x: back.x, y: back.y}});
     }}
   }}
+  let settled = false;
   function settleInside() {{
+    if (settled) return;
+    settled = true;
     network.fit({{animation: false}});
     network.setOptions({{physics: {{enabled: false}}}});
     Object.keys(network.getPositions()).forEach(clampNode);
@@ -1338,9 +1374,16 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
   network.on("dragEnd", (params) => {{
     (params.nodes || []).forEach(clampNode);
   }});
+  const fitToken = () => parent.document.querySelector('[data-wiki-fit]')?.dataset.wikiFit;
+  let lastFit = fitToken();
   function syncSelection() {{
+    if (fitToken() !== lastFit) {{
+      lastFit = fitToken();
+      network.fit({{animation:false}});
+    }}
     const next = selectedInPage();
     if (next === shown) return;
+    network.unselectAll();
     const restyle = NODES.filter((n) => n.id === shown || n.id === next);
     shown = next;
     nodes.update(restyle.map((n) => Object.assign({{id: n.id}}, selectionStyle(n, n.id === shown))));
@@ -1349,7 +1392,7 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
   if (window.parent !== window) {{
     const observer = new MutationObserver(syncSelection);
     observer.observe(window.parent.document.body, {{
-      subtree: true, childList: true, attributeFilter: ["data-wiki-mesh-selected"]
+      subtree: true, childList: true, attributeFilter: ["data-wiki-mesh-selected", "data-wiki-fit"]
     }});
     window.addEventListener("pagehide", () => observer.disconnect(), {{once: true}});
     syncSelection();
@@ -1381,6 +1424,7 @@ def _select_plotly_node(key: str) -> None:
     if chosen:
         st.session_state["agent_wiki_selected_page_id"] = chosen
         st.session_state["wiki_editor_mode"] = "read"
+        st.session_state["_wiki_reading"] = ("page", chosen)
 
 
 def render_wiki_mesh(
@@ -1397,29 +1441,22 @@ def render_wiki_mesh(
 ) -> str:
     import streamlit as st
 
-    st.markdown(
-        f"""
-        <div class="widget-card-head" data-wiki-mesh-selected="{escape(str(selected_page_id or ''), quote=True)}">
-          <span>연결된 기억</span>
-          <b>지식 그물</b>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    depth_col, fit_col, stat_col = st.columns([0.75, 0.4, 1.1], gap="small")
-    graph_depth = depth_col.slider("깊이", min_value=1, max_value=4, value=max(1, min(int(depth or 2), 4)), key=f"{key}_depth")
-    fit_pressed = fit_col.button("화면 맞춤", width="stretch", key=f"{key}_fit")
-    if fit_pressed:
-        st.session_state[f"{key}_fit_token"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    toggle_key = f"{key}_drag_drop_toggle"
+    with st.container(key="wiki_graph_tools", horizontal=True, vertical_alignment="center", gap="medium"):
+        st.markdown("##### 문서 그래프", width="content")
+        graph_depth = st.selectbox("깊이", [1, 2, 3, 4], index=max(0, min(3, int(depth or 2) - 1)), key=f"{key}_depth",
+                                   format_func=lambda n: f"깊이 {n}", label_visibility="collapsed", width=112)
+        interactive_mode = st.toggle("노드 이동", value=True, key=toggle_key)
+        if interactive_mode and st.button("화면 맞춤", icon=":material/fit_screen:", key=f"{key}_fit"):
+            st.session_state[f"{key}_fit_token"] = st.session_state.get(f"{key}_fit_token", 0) + 1
 
     # 드래그 화면은 vis-network 가 브라우저에서 노드를 배치한다. 좌표는 Plotly 화면만 쓴다.
     # 노드를 전부 싣는 드래그 화면은 선택 없는 모델 하나를 쓰고 선택 표시는 브라우저가 위 표식을 읽어 바꾼다.
     # 선택마다 문서가 달라지면 iframe 이 새로 만들어져 3,512 노드 재배치로 브라우저가 5.4초 멈췄다(2026-12-11 실측).
-    toggle_key = f"{key}_drag_drop_toggle"
     pages_list = pages if isinstance(pages, list) else list(pages)
     if fingerprint is None:
         fingerprint = _corpus_fingerprint(pages_list)
-    selection_free = bool(st.session_state.get(toggle_key, True)) and (max_nodes is None or int(max_nodes) <= 0)
+    selection_free = interactive_mode and (max_nodes is None or int(max_nodes) <= 0)
     model = _cached_graph_model(
         pages_list,
         fingerprint,
@@ -1429,7 +1466,7 @@ def render_wiki_mesh(
         status=status,
         depth=graph_depth,
         max_nodes=max_nodes,
-        layout=not st.session_state.get(toggle_key, True),
+        layout=not interactive_mode,
     )
     nodes = model.get("nodes") or []
     if not nodes:
@@ -1437,42 +1474,27 @@ def render_wiki_mesh(
         return ""
 
     groups = model.get("groups") or []
-    legend_bits = []
-    for group in groups[:6]:
-        legend_bits.append(
-            f"<span style='display:inline-flex;align-items:center;gap:6px;margin-right:10px;'>"
-            f"<span style='width:10px;height:10px;border-radius:999px;display:inline-block;background:{group.get('color')};'></span>"
-            f"{group.get('label')} {int(group.get('count') or 0)}"
-            f"</span>"
-        )
-    if legend_bits:
-        st.markdown(
-            "<div style='margin:0 0 6px 0;color:rgba(226,232,240,.88);font-size:.82rem;'>"
-            + "지식 테마별 군집: "
-            + "".join(legend_bits)
-            + "</div>",
-            unsafe_allow_html=True,
-        )
-    stat_col.caption(mesh_stats_caption(len(nodes), len(model.get("edges") or []), len(groups), surface, status))
-    st.caption("연결형 지식 그래프입니다. 중앙 포털과 테마별 성단으로 이어져 있고, 노드를 누르면 해당 위키 문서가 열립니다.")
-
-    import streamlit.components.v1 as components
-    # Drag & drop interactive mode toggle
-    mode_col1, mode_col2 = st.columns([0.65, 0.35])
-    interactive_mode = mode_col2.toggle(
-        "드래그로 노드 옮기기",
-        value=True,
-        key=toggle_key,
+    legend = "".join(
+        f'<span><i style="background:{group["color"]}"></i>{escape(group["label"])} {group["count"]:,}</span>'
+        for group in groups[:6]
     )
-
+    summary = mesh_stats_caption(len(nodes), len(model.get("edges") or []), len(groups), surface, status)
+    st.markdown(
+        f'<div class="wk-tally" data-wiki-mesh-selected="{escape(str(selected_page_id), quote=True)}" '
+        f'data-wiki-fit="{st.session_state.get(f"{key}_fit_token", 0)}" title="{escape(summary)}">'
+        f'<b>문서 {len(nodes):,} · 연결 {len(model.get("edges") or []):,}</b>{legend}</div>',
+        unsafe_allow_html=True,
+    )
     if interactive_mode:
+        import streamlit.components.v1 as components
+
         if selection_free:
             html_content = _cached_network_html(
                 model, fingerprint, query=query, surface=surface, status=status, depth=graph_depth
             )
         else:
             html_content = build_obsidian_network_html(model, selected_id=selected_page_id)
-        components.html(html_content, height=720, scrolling=False)
+        components.html(html_content, height=480, scrolling=False)
         return selected_page_id or (model.get("selected_id") or "")
 
     fig = _build_figure({**model, "selected_id": selected_page_id})

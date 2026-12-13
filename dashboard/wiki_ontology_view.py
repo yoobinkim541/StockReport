@@ -87,22 +87,22 @@ def build_relation_network_html(ontology: dict, *, focus: str = "", max_edges: i
         entity = entities.get(node_id) or {"name": node_id, "type": "theme"}
         nodes.append({
             "id": node_id, "label": str(entity["name"])[:22],
-            "title": f"{entity['name']} · {ENTITY_TYPES.get(entity['type'], entity['type'])} · "
-                     f"claim {entity.get('claim_count', 0)}건 · 출처 {entity.get('source_count', 0)}개",
+            "title": escape(f"{entity['name']} · {ENTITY_TYPES.get(entity['type'], entity['type'])} · "
+                            f"근거 {entity.get('claim_count', 0)}건 · 출처 {entity.get('source_count', 0)}개"),
             "color": {"background": TYPE_COLORS.get(entity["type"], "#38bdf8"),
                       "border": "#ffffff" if node_id == focus else "rgba(255,255,255,.4)"},
-            "size": 12 + min(20, int(entity.get("relation_count", 0)) * 2) + (8 if node_id == focus else 0),
+            "size": 8 + min(12, int(entity.get("relation_count", 0))) + (6 if node_id == focus else 0),
             "font": {"color": "#f8fafc", "size": 13},
         })
     edges = []
     for relation in relations:
         label, symmetric = RELATION_TYPES.get(relation["type"], (relation["type"], False))
         edges.append({
-            "from": relation["from"], "to": relation["to"], "label": label,
-            "title": wiki_ontology.relation_label(relation) + (f" · {relation['notes'][0]}" if relation.get("notes") else ""),
-            "arrows": "" if symmetric else "to", "width": 1 + min(4, relation["source_count"]),
+            "id": relation["id"], "from": relation["from"], "to": relation["to"], "label": label,
+            "title": escape(wiki_ontology.relation_label(relation) + (f" · {relation['notes'][0]}" if relation.get("notes") else "")),
+            "arrows": "" if symmetric else "to", "width": 1 + min(3, relation["source_count"]) * .5,
             "color": {"color": STATE_COLORS.get(relation["state"], "#64748b")},
-            "font": {"color": "#cbd5e1", "size": 10, "strokeWidth": 0},
+            "font": {"color": "#cbd5e1", "size": 12, "strokeWidth": 3},
             "dashes": relation["state"] == "contested" or ([2, 6] if relation.get("modality") == "view" else False),
         })
     legend = " ".join(
@@ -113,66 +113,121 @@ def build_relation_network_html(ontology: dict, *, focus: str = "", max_edges: i
     data = json.dumps({"nodes": nodes, "edges": edges}, ensure_ascii=False).replace("<", "\\u003c")
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <script src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
-<style>html,body{{margin:0;background:#0b1220;color:#cbd5e1;font-family:sans-serif;}}
-#net{{height:520px;}} #legend{{padding:6px 10px;font-size:12px;}}</style></head>
-<body><div id="legend">{legend}</div><div id="net"></div>
+<style>html,body{{height:100%;margin:0;font:13px/1.8 Pretendard,sans-serif;}}
+body{{display:flex;flex-direction:column}} #net{{flex:1;min-height:0}}
+#legend{{padding:8px 12px}} button{{float:right;color:inherit;background:transparent;cursor:pointer;
+border:1px solid #8993a666;padding:4px 8px;border-radius:8px}}</style></head>
+<body><div id="legend"><button id="fit">화면 맞춤</button>{legend}</div><div id="net"></div>
 <script>
 const data = {data};
 const box = document.getElementById('net');
+const style = parent.getComputedStyle(parent.document.querySelector('.stApp'));
+const bg = style.backgroundColor, fg = style.color;
+Object.assign(document.body.style, {{background:bg, color:fg}});
+for (const item of [...data.nodes, ...data.edges]) {{
+  Object.assign(item.font, {{color:fg, strokeColor:bg, strokeWidth:4}});
+}}
 const network = new vis.Network(box, {{nodes: new vis.DataSet(data.nodes), edges: new vis.DataSet(data.edges)}}, {{
-  nodes: {{shape: 'dot', borderWidth: 1.5}},
-  edges: {{smooth: {{type: 'continuous'}}}},
+  nodes: {{shape: 'dot', borderWidth: 1.5, borderWidthSelected:4, color:{{highlight:{{border:fg}}}}}},
+  edges: {{smooth: {{type:'continuous'}}, scaling:{{label:{{drawThreshold:10}}}}, selectionWidth:3}},
   physics: {{solver: 'forceAtlas2Based', forceAtlas2Based: {{gravitationalConstant: -60, springLength: 110}}, stabilization: {{iterations: 160}}}},
   interaction: {{hover: true, tooltipDelay: 120}}
 }});
 // 숨겨진 탭 안에서 처음 그려지면 폭이 0 이라 한쪽으로 쏠린다. 크기가 잡힐 때마다 다시 맞춘다.
 const fit = () => {{ if (box.clientWidth) {{ network.redraw(); network.fit({{animation: false}}); }} }};
-network.once('stabilizationIterationsDone', fit);
+network.once('stabilizationIterationsDone', () => {{
+  network.setOptions({{physics:false}});
+  fit();
+}});
 new ResizeObserver(fit).observe(box);
+document.getElementById('fit').onclick = fit;
+const read = detail => parent.dispatchEvent(new CustomEvent('wiki:read', {{detail}}));
+network.on('click', ({{nodes,edges}}) => {{
+  if (nodes.length) read('entity:' + nodes[0]);
+  else if (edges.length) read('relation:' + edges[0]);
+}});
+document.addEventListener('keydown', e => {{ if (e.key === 'Escape') read('close'); }});
 </script></body></html>"""
 
 
-def render_section(pages_all: list[dict], *, on_open) -> None:
+def render_section(pages_all: list[dict]) -> None:
     """AI 위키 페이지의 '온톨로지·인사이트' 구역."""
-    import pandas as pd
     import streamlit as st
+
+    from dashboard import wiki_reader
 
     ontology = wiki_ontology.load_ontology()
     model = build_view_model(ontology, pages_all)
-    st.markdown("##### 온톨로지·인사이트")
     if not model["ready"]:
-        st.info("온톨로지가 아직 만들어지지 않았습니다. `python -m reports.wiki_ontology_insights --apply` 가 "
-                "6시간마다 claim 에서 개체·관계를 추출해 채웁니다.")
+        st.info("아직 온톨로지가 없습니다. 위키에서 개체와 관계를 추출하면 이곳에 표시됩니다.")
         return
     stats = model["stats"]
     states = stats.get("relation_states") or {}
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("개체", f"{stats.get('entities', 0):,}")
-    c2.metric("관계", f"{stats.get('relations', 0):,}", help="claim 이 직접 진술한 타입 관계만 셉니다.")
-    c3.metric("교차 확인된 관계", f"{states.get('corroborated', 0):,}",
-              help="서로 다른 발행자 2곳 이상이 같은 관계를 진술. 한 채널의 글 여러 건은 한 목소리로 셉니다.")
-    c4.metric("인사이트", f"{len(model['insights']):,}")
-    c5.metric("관계 추출 진행", f"{stats['coverage']:.0%}",
-              help=f"claim 이 있는 활성 페이지 {stats.get('pages', 0)}개 중 {stats.get('extracted_pages', 0)}개 추출 완료")
-    st.caption(f"마지막 컴파일 {str(model['generated_at'])[:16].replace('T', ' ')} UTC · claim {stats.get('claims', 0):,}건 기준 · "
-               "관계와 인사이트는 공개 출처를 모델이 정리한 것이며 원문 검증 전입니다.")
-    st.caption(neutrality_caption(ontology))
+    st.markdown(
+        f'<div class="wk-tally"><strong>온톨로지</strong><span>개체 <b>{stats.get("entities", 0):,}</b></span>'
+        f'<span>관계 <b>{stats.get("relations", 0):,}</b></span>'
+        f'<span>교차 확인 <b>{states.get("corroborated", 0):,}</b></span>'
+        f'<span>인사이트 <b>{len(model["insights"]):,}</b></span>'
+        f'<span>추출 진행 <b>{stats["coverage"]:.0%}</b></span></div>', unsafe_allow_html=True,
+    )
+    with st.expander("출처와 검토 내역 · AI가 정리한 관계로 원문 확인 필요"):
+        st.caption(f"{str(model['generated_at'])[:16].replace('T', ' ')} UTC · 근거 {stats.get('claims', 0):,}건 · "
+                   f"문서 {stats.get('pages', 0):,}개 중 {stats.get('extracted_pages', 0):,}개 추출")
+        st.caption("교차 확인은 서로 다른 발행자 두 곳 이상이 같은 관계를 언급한 경우입니다.")
+        st.caption(neutrality_caption(ontology))
 
-    tab_insight, tab_entity, tab_graph = st.tabs(["인사이트", "개체·관계", "관계 그래프"])
-    with tab_insight:
-        if not model["insights"]:
-            st.info("아직 인사이트가 없습니다. 출처 3개 이상에서 claim 이 모인 개체부터 생성됩니다.")
-        for page in model["insights"][:30]:
-            with st.container(border=True):
-                st.markdown(f"**{escape(str(page.get('title') or ''))}**")
+    tab_insight, tab_entity, tab_graph = st.tabs(
+        ["인사이트", "개체·관계", "관계 그래프"], key="onto_tabs", on_change=wiki_reader.close,
+    )
+    if tab_insight.open:
+        _insight_list(tab_insight, model["insights"])
+    if tab_entity.open:
+        with tab_entity:
+            _entities(ontology, model, pages_all)
+    if tab_graph.open:
+        with tab_graph:
+            _graph(ontology, model)
+
+
+def _insight_list(tab, insights):
+    import streamlit as st
+
+    from dashboard import wiki_reader
+
+    with tab:
+        if not insights:
+            st.info("아직 인사이트가 없습니다. 세 곳 이상의 출처에서 근거가 모인 개체부터 생성됩니다.")
+            return
+        query = st.text_input("인사이트 검색", placeholder="제목이나 요약으로 검색", icon=":material/search:",
+                              label_visibility="collapsed").casefold().strip()
+        matches = [p for p in insights if query in f"{p.get('title') or ''} {p.get('summary') or ''}".casefold()] if query else insights
+        if not matches:
+            st.caption("일치하는 인사이트가 없습니다.")
+        limit = 15
+        if len(matches) > limit:
+            start = st.selectbox("인사이트 범위", range(0, len(matches), limit),
+                                 format_func=lambda i: f"{i+1}–{min(i+limit, len(matches))} / {len(matches):,}건",
+                                 label_visibility="collapsed", width=184)
+            matches = matches[start:start+limit]
+        for page in matches:
+            pid = str(page["id"])
+            with st.container(key=f"wiki_insight_{pid}", gap=None):
+                st.button(str(page.get("title") or "제목 없음"), key=f"onto_open_{pid}", type="tertiary",
+                          icon=":material/chrome_reader_mode:", on_click=wiki_reader.show, args=("page", pid))
                 st.write(str(page.get("summary") or ""))
                 meta = ((page.get("source_knowledge") or {}).get("insight") or {})
-                st.caption(f"근거 claim {len(meta.get('cited') or [])}건 · 신뢰도 {float(page.get('confidence') or 0):.2f} · "
+                st.caption(f"근거 {len(meta.get('cited') or [])}건 · 신뢰도 {float(page.get('confidence') or 0):.2f} · "
                            f"갱신 {str(page.get('updated_at') or '')[:10]}")
-                if st.button("문서 열기", key=f"onto_open_{page.get('id')}"):
-                    on_open(str(page.get("id") or ""))
-                    st.rerun()
-    with tab_entity:
+
+
+def _entities(ontology, model, pages_all):
+    import pandas as pd
+    import streamlit as st
+
+    from dashboard import wiki_reader
+
+    stats = model["stats"]
+    with st.container():
         f1, f2 = st.columns([1, 2])
         type_options = ["all", *[name for name in ENTITY_TYPES if (stats.get("entity_types") or {}).get(name)]]
         entity_type = f1.selectbox("타입", type_options, key="onto_entity_type",
@@ -185,8 +240,10 @@ def render_section(pages_all: list[dict], *, on_open) -> None:
                 "최근": row["last_seen"],
                 "인사이트": "있음" if row["insight_id"] else "",
             } for row in rows[:300]]), hide_index=True, width="stretch", height=260)
-            picked = f2.selectbox("개체 상세", [row["id"] for row in rows[:300]], key="onto_entity_pick",
+            picked = f2.selectbox("개체 상세", [row["id"] for row in rows], key="onto_entity_pick",
                                   format_func=lambda value: f"{ontology['entities'][value]['name']} ({value})")
+            st.button("연결 문서 읽기", key="onto_read_entity", icon=":material/chrome_reader_mode:",
+                      on_click=wiki_reader.show, args=("entity", picked))
             detail = entity_detail(ontology, picked, {str(page.get("id")): page for page in pages_all})
             left, right = st.columns(2)
             with left:
@@ -195,15 +252,23 @@ def render_section(pages_all: list[dict], *, on_open) -> None:
                     st.caption("아직 추출된 관계가 없습니다.")
                 for relation in detail["relations"][:20]:
                     note = f" — {relation['notes'][0]}" if relation.get("notes") else ""
-                    st.markdown(f"- {escape(relation['phrase'])} · {wiki_ontology.relation_label(relation)}{escape(note)}")
+                    st.button(relation["phrase"], key=f"onto_relation_{relation['id']}", type="tertiary",
+                              on_click=wiki_reader.show, args=("relation", relation["id"]))
+                    st.caption(wiki_ontology.relation_label(relation) + note)
                 if detail["co_mentions"]:
                     st.caption("함께 언급: " + ", ".join(f"{name} {count}회" for name, count in detail["co_mentions"]))
             with right:
-                st.markdown("**근거 claim**")
-                for claim in detail["claims"]:
-                    st.markdown(f"- {escape(claim['text'][:260])}  \n  <small>{escape(claim['day'])} · {escape(claim['title'][:50])}</small>",
-                                unsafe_allow_html=True)
-    with tab_graph:
+                st.markdown("**근거 문장**")
+                for index, claim in enumerate(detail["claims"]):
+                    st.write(claim["text"][:260])
+                    st.button(f"{claim['day']} · {claim['title'][:50]}", key=f"onto_claim_{picked}_{index}",
+                              type="tertiary", on_click=wiki_reader.show, args=("page", claim["page_id"]))
+
+
+def _graph(ontology, model):
+    import streamlit as st
+
+    with st.container():
         if not model["relations"]:
             st.info("관계가 추출되면 여기에 타입 그래프가 그려집니다.")
         else:
@@ -213,5 +278,6 @@ def render_section(pages_all: list[dict], *, on_open) -> None:
             focus = st.selectbox("중심 개체", ["", *[row["id"] for row in connected]], key="onto_graph_focus",
                                  format_func=lambda value: "전체 (출처 많은 관계부터)" if not value
                                  else f"{ontology['entities'][value]['name']} · 관계 {ontology['entities'][value]['relation_count']}개")
-            components.html(build_relation_network_html(ontology, focus=focus), height=570, scrolling=False)
-            st.caption("선 색: 회색 단일 발행자 · 초록 복수 발행자 일치 · 빨강 점선 엇갈림 · 성긴 점선은 견해·전망")
+            st.caption("개체를 누르면 인사이트와 연결 문서가, 선을 누르면 해당 관계의 근거 문서가 열립니다.")
+            components.html(build_relation_network_html(ontology, focus=focus), height=528, scrolling=False)
+            st.caption("회색은 단일 발행자, 초록은 복수 발행자 일치, 빨간 점선은 엇갈린 근거, 성긴 점선은 견해·전망")

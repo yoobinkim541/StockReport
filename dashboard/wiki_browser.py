@@ -335,12 +335,14 @@ def _tree_item_label(page: dict[str, Any]) -> str:
 
 
 def _edit_page(page: dict) -> None:
+    st.session_state.pop("_wiki_reading", None)
     # 편집 동안 다른 세션이 목록을 갱신해도 저장·삭제 대상이 다른 문서로 바뀌면 안 된다.
     st.session_state["_wiki_edit_page"] = page
     st.session_state["wiki_editor_mode"] = "edit"
 
 
 def _open_page(page_id: str) -> None:
+    st.session_state.pop("_wiki_reading", None)
     st.session_state["agent_wiki_selected_page_id"] = page_id
     st.session_state["wiki_editor_mode"] = "read"
 
@@ -909,7 +911,7 @@ def select_page_id(pages: Iterable[dict[str, Any] | WikiPage], *, selected_page_
 
 
 def _select_page_id_normalized(normalized: list[dict[str, Any]], *, selected_page_id: str = "", query: str = "", surface: str = "all", status: str = "all") -> str | None:
-    selected_page_id = _clean(selected_page_id, 80)
+    selected_page_id = str(selected_page_id or "").strip()
     if selected_page_id and any(page.get("id") == selected_page_id for page in normalized):
         return selected_page_id
     visible = _visible_pages(normalized, query=query, surface=surface, status=status)
@@ -1162,6 +1164,25 @@ def render_wiki_status_metrics(stats: dict[str, Any], *, st_module: Any = st) ->
         col.metric(label, value)
 
 
+def render_page_article(page, pages, ontology, evidence, *, related=(), floating=False) -> None:
+    article = wiki_article.build_article(
+        page, pages=pages, ontology=ontology, related=related,
+        labels={
+            "surface": option_label(SURFACE_LABELS, str(page.get("surface") or WIKI_SURFACE)),
+            "kind": option_label(KIND_LABELS, str(page.get("kind") or "note")),
+            "status": option_label(STATUS_LABELS, str(page.get("status") or "draft")),
+            "verification": option_label(VERIFY_LABELS, str(evidence.get("verification_status") or "unverified")),
+        },
+    )
+    for warning in evidence.get("warnings") or []:
+        st.warning(warning)
+    markup = wiki_article.render_article(article)
+    if floating:
+        # The full article below the graph may have the same footnote and heading IDs.
+        markup = markup.replace('id="wk-', 'id="reader-wk-').replace('href="#wk-', 'href="#reader-wk-')
+    st.markdown(wiki_article.ARTICLE_CSS + "\n" + markup, unsafe_allow_html=True)
+
+
 def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
     import pandas as pd
     import streamlit as st
@@ -1183,20 +1204,22 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
     if not editing:
         st.session_state.pop("_wiki_edit_page", None)
     snapshot = _wiki_snapshot(watch=not editing)
-    render_wiki_status_metrics(snapshot.stats)
     pages_all, normalized = snapshot.pages, snapshot.normalized
     health = build_wiki_health_model(normalized, search_health=snapshot.search_health, lint=snapshot.lint)
-
-    hcols = st.columns(6)
-    hcols[0].metric("검색", option_label({"qmd": "검색 색인", "fallback": "기본 검색"}, str(health.get("provider") or "fallback")))
-    hcols[1].metric("색인 파일", f"{health.get('qmd_file_count', 0)}")
-    hcols[2].metric("출처 확인", f"{health.get('source_backed_count', 0)}")
-    hcols[3].metric("미확인", f"{health.get('unverified_count', 0)}")
-    hcols[4].metric("점검", f"{health.get('lint_issue_count', 0)}")
-    hcols[5].metric("열린 질문", f"{health.get('open_question_count', 0)}")
-
     merge_log = build_merge_log(normalized, limit=30)
-    with st.expander(f"최근 병합 이력 · {len(merge_log)}건", expanded=False):
+    with st.container(key="wiki_stats", horizontal=True, gap="small"):
+        overview = st.expander(f"문서 {len(pages_all):,}개 · 출처 확인 {health['source_backed_count']:,}개")
+        history = st.expander(f"최근 병합 이력 · {len(merge_log)}건")
+    with overview:
+        render_wiki_status_metrics(snapshot.stats)
+        hcols = st.columns(6)
+        hcols[0].metric("검색", option_label({"qmd": "검색 색인", "fallback": "기본 검색"}, str(health.get("provider") or "fallback")))
+        for col, (label, key) in zip(hcols[1:], [
+            ("색인 파일", "qmd_file_count"), ("출처 확인", "source_backed_count"), ("미확인", "unverified_count"),
+            ("점검", "lint_issue_count"), ("열린 질문", "open_question_count"),
+        ]):
+            col.metric(label, f"{health.get(key, 0):,}")
+    with history:
         if not merge_log:
             st.caption("아직 병합된 문서가 없습니다.")
         for item in merge_log:
@@ -1209,18 +1232,16 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
                 st.caption(meta)
                 if item.get("reason"):
                     st.write(item["reason"])
-                if st.button("병합된 문서 보기", key=f"wiki_merge_log_open_{item['event_id']}", width="stretch"):
-                    st.session_state["agent_wiki_selected_page_id"] = item["target_id"]
-                    st.rerun()
+                st.button("병합된 문서 보기", key=f"wiki_merge_log_open_{item['event_id']}", width="stretch",
+                          on_click=_open_page, args=(item["target_id"],))
 
     if not pages_all:
         st.info("아직 위키 카드가 없습니다. 아래에서 현재 대화를 위키로 승격해 보세요.")
         return
 
     surfaces = ["all", *sorted({str(page.get("surface") or WIKI_SURFACE) for page in pages_all})]
-    statuses = ["all", *VALID_STATUSES]
     f1, f2, f3 = st.columns([1.15, 0.75, 0.75], gap="small")
-    query = f1.text_input("위키 검색", key="agent_wiki_query", placeholder="손실한도, 레버리지, AI ETF, 시장 신호...")
+    query = f1.text_input("위키 검색", key="agent_wiki_query", placeholder="제목, 본문, 태그 검색", icon=":material/search:")
     # AI 콘솔의 현재 surface는 답변 맥락이지 위키 그래프의 기본 필터가 아니다.
     # 기본값은 Obsidian처럼 전체 지식 그래프를 보여주고, 사용자가 고른 필터만 유지한다.
     current_surface = str(st.session_state.get("agent_wiki_surface_filter") or "all")
@@ -1274,7 +1295,7 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
 
     # Obsidian 식 3단 레이아웃 — 좌측 탐색기(파일 트리) · 가운데 문서(읽기/편집
     # 토글, 한 페이지에서 전환) · 우측 백링크·태그·병합 이력 사이드바.
-    left, center, right = st.columns([0.75, 1.9, 0.75], gap="large")
+    left, center, right = st.columns([1, 2.4, 1], gap="medium")
     with left:
         header_col, new_col = st.columns([2, 1])
         header_col.markdown("##### 탐색기")
@@ -1305,7 +1326,7 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
                     surf = str(page.get("surface") or WIKI_SURFACE)
                     grouped_slice.setdefault(surf, []).append(page)
                 for surf, surf_pages in grouped_slice.items():
-                    label = f"📁 {option_label(SURFACE_LABELS, surf)} · {len(surf_pages)}"
+                    label = f"{option_label(SURFACE_LABELS, surf)} · {len(surf_pages)}"
                     with st.expander(label, expanded=True):
                         for page in surf_pages:
                             _render_tree_item(page, selected_page_id=selected_page_id)
@@ -1351,23 +1372,9 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
                 listed = snapshot.by_id.get(page_id)
                 # 목록 항목(링크·태그 원본)을 쓰되, 본문 없는 목록 스텁이면 get_page 로 읽은 전체 문서를 쓴다.
                 source_page = listed if listed and listed.get("body") else preview_page
-                article = wiki_article.build_article(
-                    source_page,
-                    pages=pages_all,
-                    ontology=wiki_ontology.load_ontology(),
-                    related=browser.get("related") or [],
-                    labels={
-                        "surface": option_label(SURFACE_LABELS, str(preview_page.get("surface") or WIKI_SURFACE)),
-                        "kind": option_label(KIND_LABELS, str(preview_page.get("kind") or "note")),
-                        "status": option_label(STATUS_LABELS, str(preview_page.get("status") or "draft")),
-                        "verification": option_label(VERIFY_LABELS, str(evidence.get("verification_status") or "unverified")),
-                    },
-                )
-                with st.container(border=True):
-                    for warning in evidence.get("warnings") or []:
-                        st.warning(warning)
-                    st.markdown(wiki_article.ARTICLE_CSS + "\n" + wiki_article.render_article(article),
-                                unsafe_allow_html=True)
+                with st.container(border=True, key="wiki_article"):
+                    render_page_article(source_page, pages_all, wiki_ontology.load_ontology(), evidence,
+                                        related=browser.get("related") or [])
                     if not evidence.get("evidence"):
                         st.caption("원문 출처가 없어 대화 기반 참고로만 사용됩니다.")
                     render_verification_details(evidence)
@@ -1449,7 +1456,7 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
             if default_page.get("id") and ui_actions.confirm_delete(
                     default_page["id"],
                     button_key=f"wiki_delete_{default_page.get('id')}",
-                    label="🗑 이 페이지 삭제"):
+                    label="이 페이지 삭제"):
                 if wiki.delete_page(default_page["id"]):
                     _cached_wiki_snapshot.clear()
                     st.session_state.pop("agent_wiki_selected_page_id", None)
@@ -1467,10 +1474,8 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
             st.markdown("###### 관련 문서")
             if related:
                 for page in related[:6]:
-                    if st.button(f"↳ {_clean(page.get('title') or '위키', 50)}", key=f"wiki_related_{page.get('id')}", width="stretch"):
-                        st.session_state["agent_wiki_selected_page_id"] = page.get("id")
-                        st.session_state["wiki_editor_mode"] = "read"
-                        st.rerun()
+                    st.button(f"↳ {_clean(page.get('title') or '위키', 50)}", key=f"wiki_related_{page.get('id')}",
+                              width="stretch", on_click=_open_page, args=(page["id"],))
             else:
                 st.caption("관련 문서 없음")
 
@@ -1494,10 +1499,8 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
             if split_children:
                 st.markdown("###### 분할된 세부 문서")
                 for child in split_children[:6]:
-                    if st.button(f"↳ {_clean(child.get('title') or '세부 문서', 50)}", key=f"wiki_split_child_{child.get('id')}", width="stretch"):
-                        st.session_state["agent_wiki_selected_page_id"] = str(child.get("id") or "")
-                        st.session_state["wiki_editor_mode"] = "read"
-                        st.rerun()
+                    st.button(f"↳ {_clean(child.get('title') or '세부 문서', 50)}", key=f"wiki_split_child_{child.get('id')}",
+                              width="stretch", on_click=_open_page, args=(child["id"],))
 
         st.divider()
         st.markdown("##### 최근 대화에서 승격")

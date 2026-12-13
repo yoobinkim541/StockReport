@@ -11,7 +11,8 @@ import pandas as pd
 import streamlit as st
 
 from agent_console import evidence_usage, wiki
-from dashboard import cached, ui_actions, wiki_browser, wiki_ontology_view
+from dashboard import cached, ui_actions, wiki_browser, wiki_ontology_view, wiki_reader
+from dashboard.wiki_style import WIKI_STYLE
 from dashboard.wiki_browser import KIND_LABELS, SURFACE_LABELS, build_wiki_health_model, option_label, page_display_name
 
 SECTIONS = ("문서", "인사이트", "관리")
@@ -31,34 +32,36 @@ _ACTION_LABEL = {"delete": "삭제", "merge": "병합", "split": "분할"}
 
 
 def render():
-    st.markdown(
-        """
-        <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding:0 0 12px;border-bottom:1px solid var(--tn-border);margin-bottom:16px;">
-          <div>
-            <div style="color:var(--tn-muted);font-size:.82rem;margin-bottom:4px;">공유 기억 지식베이스</div>
-            <h1 style="margin:0;font-size:1.55rem;line-height:1.15;letter-spacing:-0.01em;">AI 위키</h1>
-          </div>
-          <span style="color:var(--tn-muted);font-size:.82rem;">대화와 메모를 승격해 챗봇이 다시 읽는 정리층입니다</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    proposals = _pending_curation()
-    if proposals:
-        st.info(f"AI 큐레이션 제안 {len(proposals)}건이 승인을 기다립니다 — **관리** 구역에서 적용하거나 거부하세요.")
+    st.html(WIKI_STYLE)
+    with st.container(key="wiki_workspace", gap="small"):
+        _workspace()
 
-    section = _section_control()
+
+def _workspace():
+    proposals = _pending_curation()
+    with st.container(key="wiki_heading", horizontal=True, vertical_alignment="center"):
+        st.markdown('<h1 class="wk-heading">AI 위키</h1>', unsafe_allow_html=True, width="content")
+        section = _section_control()
+        if proposals:
+            st.caption(f"관리 · 승인 대기 {len(proposals):,}건")
+    # Streamlit includes the container path in a fragment ID. Keep the bridge in
+    # one slot even when the selected tab or the number of documents changes.
+    reader_slot = st.container()
     if section == "인사이트":
         snapshot = wiki_browser._wiki_snapshot(watch=True)
-        wiki_ontology_view.render_section(snapshot.pages, on_open=open_document)
+        wiki_ontology_view.render_section(snapshot.pages)
     elif section == "관리":
         _management_section(proposals)
     else:
         wiki_browser.render_wiki_tab(str(st.session_state.get("agent_auto_surface") or "market"))
+    if section != "관리" and (section != "문서" or st.session_state.get("wiki_editor_mode") != "edit"):
+        with reader_slot:
+            wiki_reader.render(open_document)
 
 
 def open_document(page_id: str) -> None:
     """다음 렌더에서 문서 구역을 열고 page_id 를 읽기 모드로 보여 준다 (AI 콘솔 참고 카드·인사이트)."""
+    wiki_reader.close()
     if page_id:
         st.session_state["agent_wiki_selected_page_id"] = page_id
     st.session_state["wiki_editor_mode"] = "read"
@@ -73,10 +76,11 @@ def _section_control() -> str:
     selected = st.segmented_control(
         "위키 구역",
         options=list(SECTIONS),
-        default=SECTIONS[0],
+        default=None if "_ai_wiki_section" in st.session_state else SECTIONS[0],
         key="_ai_wiki_section",
         label_visibility="collapsed",
-        width="stretch",
+        width="content",
+        on_change=wiki_reader.close,
     )
     return selected if selected in SECTIONS else SECTIONS[0]
 
@@ -136,12 +140,12 @@ def _cached_retrieval_usage(hours: int = 24) -> dict:
 def _retrieval_telemetry_panel() -> None:
     raw = _cached_retrieval_usage(24)
     tel = build_retrieval_telemetry_model(raw)
-    st.markdown(f"##### 검색·인용 텔레메트리 (최근 {tel['hours']}시간)")
+    st.markdown(f"##### 검색과 인용 · 최근 {tel['hours']}시간")
     cols = st.columns(4)
-    cols[0].metric("검색 수", f"{tel['retrievals']}")
-    cols[1].metric("컨텍스트 채택률", f"{tel['context_rate_pct']:.1f}%")
-    cols[2].metric("폴백 비율", f"{tel['fallback_rate_pct']:.1f}%")
-    cols[3].metric("무효 인용", f"{tel['invalid_citations']}")
+    cols[0].metric("검색 수", f"{tel['retrievals']:,}")
+    cols[1].metric("답변 자료 채택률", f"{tel['context_rate_pct']:.1f}%")
+    cols[2].metric("대체 검색 비율", f"{tel['fallback_rate_pct']:.1f}%")
+    cols[3].metric("무효 인용", f"{tel['invalid_citations']:,}")
     if tel["providers"]:
         prov_text = " · ".join(f"{k}: {v}" for k, v in sorted(tel["providers"].items()))
         st.caption(f"검색 엔진 분포 · {prov_text}")
@@ -149,8 +153,10 @@ def _retrieval_telemetry_panel() -> None:
 
 def _management_section(proposals: list[dict]) -> None:
     _pending_curation_section(proposals)
-    _pipeline_health_panel()
-    _retrieval_telemetry_panel()
+    with st.container(key="wiki_health", border=True):
+        _pipeline_health_panel()
+    with st.container(key="wiki_retrieval", border=True):
+        _retrieval_telemetry_panel()
 
     snapshot = wiki_browser._wiki_snapshot(watch=True)
     health = build_wiki_health_model(snapshot.normalized, search_health=snapshot.search_health, lint=snapshot.lint)
@@ -187,22 +193,22 @@ def _pipeline_health_panel() -> None:
     curation_section = health.get("curation_health") or {}
     overall = source_section.get("overall") or {}
 
-    st.markdown("##### 파이프라인 헬스")
+    st.markdown("##### 수집과 문서 상태")
     if health.get("error"):
         st.warning(ui_actions.user_message(health.get("error"), "헬스 리포트를 불러오지 못했습니다."))
         return
 
     cols = st.columns(5)
-    cols[0].metric("소스", f"{overall.get('healthy_sources', 0)}/{overall.get('expected_sources', 0)}")
+    cols[0].metric("정상 수집처", f"{overall.get('healthy_sources', 0)}/{overall.get('expected_sources', 0)}")
     gap_names = overall.get("gap_source_names") or []
     cols[1].metric(
-        "소스 공백·차단",
+        "수집 중단",
         f"{overall.get('gap_sources', overall.get('stale_sources', 0))}",
         help=("수집이 멈춘 소스: " + ", ".join(gap_names)) if gap_names else "수집이 멈춘 소스 없음",
     )
-    cols[2].metric("출처 확인", f"{wiki_section.get('source_backed_count', 0)}")
-    cols[3].metric("미검증", f"{wiki_section.get('unverified_count', 0)}")
-    cols[4].metric("미연결 요약", f"{curation_section.get('source_digest_unlinked_count', 0)}")
+    cols[2].metric("출처 확인", f"{wiki_section.get('source_backed_count', 0):,}")
+    cols[3].metric("미검증", f"{wiki_section.get('unverified_count', 0):,}")
+    cols[4].metric("미연결 요약", f"{curation_section.get('source_digest_unlinked_count', 0):,}")
 
     st.caption(
         f"오래된 문서 {wiki_section.get('stale_count', 0)} · "
@@ -211,7 +217,7 @@ def _pipeline_health_panel() -> None:
     )
     recs = health.get("recommendations") or []
     if recs:
-        st.markdown("**권장 액션**")
+        st.markdown("**권장 조치**")
         for rec in recs[:3]:
             st.markdown(
                 f"- [{escape(str(rec.get('category') or '기타'))}] {escape(str(rec.get('title') or '—'))}"
@@ -233,7 +239,7 @@ def _pending_curation_section(proposals: list[dict]) -> None:
     if not proposals:
         return
     st.markdown(f"##### 승인 대기 큐레이션 제안 {len(proposals)}건")
-    st.caption("AI 가 제안한 파괴적 변경입니다. 적용 전까지 위키는 바뀌지 않습니다.")
+    st.caption("삭제·병합·분할은 적용하면 되돌리기 어렵습니다. 대상 문서와 사유를 확인해 주세요.")
     for prop in proposals:
         plan = prop.get("plan") or {}
         action = str(prop.get("action") or "")
