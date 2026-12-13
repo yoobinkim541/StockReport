@@ -1237,8 +1237,41 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
   }});
   const EDGES = {script_json(compact_edges)};
   const endpoint = (ref) => (typeof ref === "number" ? NODES[ref].id : ref);
+  // Divide the overview into theme areas proportional to document counts.
+  // A stable order keeps the same node in place when the reader changes.
+  function placeThemes(groups, x, y, w, h) {{
+    if (groups.length === 1) {{
+      const cluster = groups[0];
+      cluster.sort((a,b) => b.d - a.d || a.id.localeCompare(b.id));
+      cluster.forEach((item,i) => {{
+        const radius = .46 * Math.sqrt(i / cluster.length);
+        const angle = i * Math.PI * (3 - Math.sqrt(5));
+        item.x = x + w * (.5 + radius * Math.cos(angle));
+        item.y = y + h * (.5 + radius * Math.sin(angle));
+      }});
+      return;
+    }}
+    const total = groups.reduce((sum,g) => sum + g.length, 0);
+    let cut = 1, count = groups[0].length;
+    while (cut < groups.length - 1 && count + groups[cut].length/2 < total/2) {{
+      count += groups[cut++].length;
+    }}
+    const split = count/total;
+    const dx = w >= h ? w * split : 0, dy = w < h ? h * split : 0;
+    placeThemes(groups.slice(0,cut), x, y, dx || w, dy || h);
+    placeThemes(groups.slice(cut), x+dx, y+dy, w-dx, h-dy);
+  }}
+  if (dense) {{
+    const themes = new Map();
+    for (const n of NODES) {{
+      if (!themes.has(n.c)) themes.set(n.c, []);
+      themes.get(n.c).push(n);
+    }}
+    const width = Math.sqrt(NODES.length) * 84;
+    placeThemes([...themes.values()].sort((a,b) => b.length-a.length), 0, 0, width, width*.56);
+  }}
   const nodes = new vis.DataSet(NODES.map((n) => Object.assign({{
-    id: n.id,
+    id: n.id, x:n.x, y:n.y,
     label: n.l === undefined ? n.t : n.l,
     title: [n.t, n.s, n.st, '연결 ' + n.d + '개'].join(' · ').replaceAll('&', '&amp;').replaceAll('<', '&lt;'),
     font: {{
@@ -1285,14 +1318,19 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
     id: n.id,
     font: Object.assign({{}}, n.font, {{color: chrome.fg, strokeColor: chrome.bg}})
   }})));
-  const data = {{ nodes: nodes, edges: edges }};
+  // At overview scale, tens of thousands of overlapping edges hide the nodes.
+  let focus = shown, allLinks = !dense;
+  const visibleEdges = dense ? new vis.DataView(edges, {{
+    filter: edge => allLinks || edge.from === focus || edge.to === focus
+  }}) : edges;
+  const data = {{ nodes: nodes, edges: visibleEdges }};
   const options = {{
     nodes: {{
       shape: 'dot',
       scaling: {{ min: 10, max: 38 }}
     }},
     edges: {{
-      smooth: {{ type: 'continuous', roundness: 0.18 }}
+      smooth: dense ? false : {{ type: 'continuous', roundness: 0.18 }}
     }},
     physics: {{
       solver: 'forceAtlas2Based',
@@ -1304,8 +1342,8 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
         damping: 0.90,
         avoidOverlap: 0.65
       }},
-      // 큰 그래프를 교체할 때도 다음 클릭을 처리할 수 있도록 배치를 쪼갠다.
-      stabilization: {{ iterations: 160, updateInterval: NODES.length > {_FORCE_LAYOUT_MAX_NODES} ? 1 : 50, fit: true }}
+      enabled: !dense,
+      stabilization: {{ iterations: 160, updateInterval: 50, fit: true }}
     }},
     interaction: {{
       hover: true,
@@ -1318,7 +1356,17 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
   container.style.visibility = "hidden";
   const network = new vis.Network(container, data, options);
   const read = detail => parent.dispatchEvent(new CustomEvent('wiki:read', {{detail}}));
+  function updateLinks(id) {{
+    if (!dense) return;
+    const expanded = network.getScale() >= .5;
+    if (expanded === allLinks && (expanded || id === focus)) return;
+    allLinks = expanded;
+    focus = id;
+    visibleEdges.refresh();
+  }}
+  network.on('zoom', () => updateLinks(network.getSelectedNodes()[0] || shown));
   network.on('click', params => {{
+    updateLinks(params.nodes[0] || shown);
     if (params.nodes.length) read('page:' + params.nodes[0]);
   }});
   document.addEventListener('keydown', e => {{ if (e.key === 'Escape') read('close'); }});
@@ -1366,11 +1414,16 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
     settled = true;
     network.fit({{animation: false}});
     network.setOptions({{physics: {{enabled: false}}}});
-    Object.keys(network.getPositions()).forEach(clampNode);
+    if (!dense) Object.keys(network.getPositions()).forEach(clampNode);
     container.style.visibility = "visible";
   }}
-  network.once("stabilizationIterationsDone", settleInside);
-  setTimeout(settleInside, 2200);
+  if (dense) {{
+    document.querySelector('.hint').textContent = '선택한 문서의 연결만 표시 · 확대하면 모든 연결 표시';
+    settleInside();
+  }} else {{
+    network.once("stabilizationIterationsDone", settleInside);
+    setTimeout(settleInside, 2200);
+  }}
   network.on("dragEnd", (params) => {{
     (params.nodes || []).forEach(clampNode);
   }});
@@ -1380,6 +1433,7 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
     if (fitToken() !== lastFit) {{
       lastFit = fitToken();
       network.fit({{animation:false}});
+      updateLinks(network.getSelectedNodes()[0] || shown);
     }}
     const next = selectedInPage();
     if (next === shown) return;
@@ -1387,6 +1441,7 @@ def build_obsidian_network_html(model: dict[str, Any], selected_id: str = "") ->
     const restyle = NODES.filter((n) => n.id === shown || n.id === next);
     shown = next;
     nodes.update(restyle.map((n) => Object.assign({{id: n.id}}, selectionStyle(n, n.id === shown))));
+    updateLinks(shown);
   }}
   // Streamlit은 속성만 바꾸거나 마크다운 요소를 통째로 교체할 수 있다.
   if (window.parent !== window) {{

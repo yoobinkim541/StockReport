@@ -1297,10 +1297,10 @@ def render_wiki_tab(surface: str, pack: dict[str, Any] | None = None) -> None:
     # 토글, 한 페이지에서 전환) · 우측 백링크·태그·병합 이력 사이드바.
     left, center, right = st.columns([1, 2.4, 1], gap="medium")
     with left:
-        header_col, new_col = st.columns([2, 1])
-        header_col.markdown("##### 탐색기")
-        new_col.button("+ 새 글", key="wiki_new_page", width="stretch", on_click=_edit_page, args=({},))
-        st.caption(f"{browser.get('visible_count', 0)}개 · {len(browser.get('groups') or [])}개 그룹")
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="small"):
+            st.markdown("##### 탐색기", width="content")
+            st.button("+ 새 글", key="wiki_new_page", on_click=_edit_page, args=({},))
+        st.caption(f"{browser.get('visible_count', 0):,}개 · {len(browser.get('groups') or [])}개 그룹")
         groups = browser.get("groups") or []
         visible = browser.get("visible") or []
         if visible:
