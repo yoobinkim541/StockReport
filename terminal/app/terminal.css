@@ -372,6 +372,7 @@ option {
   color: var(--muted);
 }
 .price-plot {
+  touch-action: none;
   min-height: 0;
   flex: 1;
   position: relative;

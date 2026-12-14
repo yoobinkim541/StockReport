@@ -109,6 +109,28 @@ def test_bars_cursor_dst_and_no_daily_substitution(client, monkeypatch):
         assert client.get(api + suffix).status_code == 400
 
 
+def test_stale_revalidation_replaces_basis_and_rejects_regression(client, monkeypatch):
+    from providers import market_data
+
+    frame = pd.DataFrame(
+        {"Open": 2, "High": 4, "Low": 1, "Close": 3, "Volume": 12},
+        index=pd.date_range("2026-03-09", periods=4, tz="America/New_York"),
+    )
+    monkeypatch.setattr(market_data, "_history_cached", lambda *a, **kw: frame)
+    url = "/api/v1/bars?symbol=MSFT&interval=1d&refresh=1"
+    web_chart._live_series.cache_clear()
+    try:
+        first = client.get(url).json()
+        assert first["adjustment"] == "adjusted"
+        cursor = first["bars"][-2][0]
+        fresh = client.get(f"{url}&since={cursor}&basis=unknown").json()
+        assert fresh["reset"] and len(fresh["bars"]) == 4
+        assert client.get(f"{url}&since={cursor}&basis=adjusted").json()["bars"] == first["bars"][-2:]
+        assert client.get(f"{url}&since={first['asOf'] + 1}").status_code == 503
+    finally:
+        web_chart._live_series.cache_clear()
+
+
 def test_wiki_archives_and_order_boundary(client, monkeypatch):
     from agent_console import wiki
 

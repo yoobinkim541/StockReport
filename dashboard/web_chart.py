@@ -33,13 +33,43 @@ def search(request: Request):
     return JSONResponse({"symbol": symbol, "matches": ticker_names.search(text) if text else []})
 
 
-@cached(cache=TTLCache(maxsize=32, ttl=30), condition=Condition())
+@cached(cache=TTLCache(maxsize=32, ttl=60), condition=Condition())
 def _series(symbol: str, interval: str):
     from dashboard.views import chart_data_bundle
+
+    return _encode(symbol, interval, chart_data_bundle(symbol, interval, session_policy="regular"))
+
+
+@cached(cache=TTLCache(maxsize=32, ttl=90), condition=Condition())
+def _live_series(symbol: str, interval: str):
+    """Revalidate off the initial render path, bypassing the perpetual parquet cache."""
+    import yfinance as yf
+    from dashboard import views
+    from providers.market_data import _history_cached
+
+    if interval in {"1d", "1wk", "1mo"}:
+        hist = _history_cached(symbol, period="max")
+    else:
+        hist = yf.Ticker(symbol).history(
+            period="60d" if interval == "5m" else "730d",
+            interval="5m" if interval == "5m" else "1h",
+            auto_adjust=True,
+            timeout=8,
+        )
+    if hist is None or hist.empty:
+        return None
+    rule = {"1wk": "W-FRI", "1mo": "ME", "2h": "2h", "4h": "4h"}.get(interval)
+    if rule:
+        hist = views._resample_ohlc_frame(hist, rule)
+    bundle = views._prepare_chart_bundle(symbol, interval, "regular", hist)
+    bundle["source"]["adjustment"] = "adjusted"
+    return _encode(symbol, interval, bundle)
+
+
+def _encode(symbol, interval, bundle):
     import numpy as np
     import pandas as pd
 
-    bundle = chart_data_bundle(symbol, interval, session_policy="regular")
     frame = bundle["frame"]
     if frame is None or frame.empty or bundle["actual_timeframe"] != interval:
         return None
@@ -93,7 +123,10 @@ def bars(request: Request):
         or any(abs(t) >= 8640000000000000 for t in (before, since) if t is not None)
     ):
         return JSONResponse({"error": "종목, 주기 또는 범위를 확인하세요."}, 400)
-    series = _series(symbol, interval)
+    live = query.get("refresh") == "1"
+    series = _live_series(symbol, interval) if live else _series(symbol, interval)
+    if live and (series is None or (since is not None and series[0]["asOf"] < since)):
+        return JSONResponse({"error": "공급자 갱신 지연"}, 503)
     if series is None:
         return JSONResponse({"error": "요청한 주기의 시세가 없습니다."}, 404)
     meta, dates, values = series
@@ -104,7 +137,12 @@ def bars(request: Request):
         # Inclusive: an incomplete last candle can change. A long disconnect or a
         # rebased history must replace the window, never splice across a gap.
         pos = int(dates.searchsorted(since))
-        reset = pos < start or pos == end or dates[pos] != since
+        reset = (
+            pos < start
+            or pos == end
+            or dates[pos] != since
+            or query.get("basis", meta["adjustment"]) != meta["adjustment"]
+        )
         if not reset:
             start = pos
     rows = [

@@ -51,7 +51,7 @@ function Workspace({ symbol, interval, change, light }: Props) {
   const [zoom, setZoom] = useState(0);
   const [replay, setReplay] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [quote, setQuote] = useState<number>();
+  const [quote, setQuote] = useState<{ price: number; asOf: string }>();
   useEffect(() => {
     if (!playing || !series) return;
     if (replay >= series.bars.length) {
@@ -72,7 +72,7 @@ function Workspace({ symbol, interval, change, light }: Props) {
             signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(7500)]),
           });
           const q = r.ok ? await r.json() : null;
-          if (!ctrl.signal.aborted) setQuote(q?.price ?? undefined);
+          if (!ctrl.signal.aborted) setQuote(q?.price ? q : undefined);
         } catch {
           if (!ctrl.signal.aborted) setQuote(undefined);
         }
@@ -88,8 +88,8 @@ function Workspace({ symbol, interval, change, light }: Props) {
   const bars = series?.bars || [];
   const last = bars[(replay || bars.length) - 1],
     prev = bars[(replay || bars.length) - 2];
-  const price = replay ? last?.[4] : (quote ?? last?.[4]);
-  const diff = prev && price ? (price / prev[4] - 1) * 100 : 0;
+  const price = replay ? last?.[4] : (quote?.price ?? last?.[4]);
+  const diff = prev && prev[4] && last ? (last[4] / prev[4] - 1) * 100 : null;
   const settings = { ...options, light };
   const add = (value: string) => {
     const ticker = value.trim().toUpperCase();
@@ -107,10 +107,22 @@ function Workspace({ symbol, interval, change, light }: Props) {
                 {series?.currency === 'KRW' ? '₩' : '$'}
                 {formatPrice(price, series?.currency === 'KRW')}
               </strong>
-              <span style={{ color: diff < 0 ? 'var(--down)' : 'var(--up)' }}>
-                {diff >= 0 ? '+' : ''}
-                {diff.toFixed(2)}%
-              </span>
+              {quote && !replay ? (
+                <small>
+                  현재가{' '}
+                  {Number(quote.asOf) > 0 &&
+                    new Date(Number(quote.asOf) * 1000).toLocaleTimeString('ko-KR', {
+                      timeZone: series?.timezone,
+                    })}
+                </small>
+              ) : (
+                diff !== null && (
+                  <span title="직전 봉 대비" style={{ color: diff < 0 ? 'var(--down)' : 'var(--up)' }}>
+                    {diff >= 0 ? '+' : ''}
+                    {diff.toFixed(2)}%
+                  </span>
+                )
+              )}
             </>
           )}
         </div>
@@ -251,8 +263,14 @@ function Workspace({ symbol, interval, change, light }: Props) {
       {series && (
         <footer className="chart-foot">
           <span>
-            {replay ? '재생 중' : error ? '마지막 정상 시세 · ' + error : quote ? '현재가 수신' : '최근 봉'} ·{' '}
-            {new Date(last?.[0] ?? series.asOf).toLocaleString('ko-KR', { timeZone: series.timezone })}
+            {replay
+              ? '재생 중'
+              : error
+                ? '갱신 지연 · 마지막 정상 봉'
+                : series.freshness === 'stale'
+                  ? '지연된 봉'
+                  : '최근 봉'}{' '}
+            · {new Date(last?.[0] ?? series.asOf).toLocaleString('ko-KR', { timeZone: series.timezone })}
           </span>
           <span>
             {series.timezone} · {series.currency} ·{' '}

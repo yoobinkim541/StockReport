@@ -18,6 +18,7 @@ export type Series = {
   asOf: number;
   adjustment: string;
   freshness: string;
+  revalidated?: boolean;
   bars: Bar[];
   before: number | null;
   reset: boolean;
@@ -101,7 +102,10 @@ class Feed {
     const old = this.snapshot.series;
     if (!old) this.publish({ loading: true });
     try {
-      const next = await this.request(old ? '&since=' + old.asOf : '');
+      const next = await this.request(
+        old ? `&refresh=1&since=${old.asOf}&basis=${encodeURIComponent(old.adjustment)}` : '',
+      );
+      next.revalidated = !!old;
       if (generation !== this.generation) return;
       const current = this.snapshot.series;
       if (current && !next.reset) {
@@ -117,7 +121,8 @@ class Feed {
       if (generation === this.generation)
         this.publish({ loading: false, error: e instanceof Error ? e.message : '시세 오류' });
     }
-    if (generation === this.generation) this.timer = window.setTimeout(() => this.refresh(generation), 8000);
+    if (generation === this.generation)
+      this.timer = window.setTimeout(() => this.refresh(generation), old ? 15000 : 1000);
   }
   older = async () => {
     const cursor = this.snapshot.series?.before;
@@ -125,9 +130,10 @@ class Feed {
     const gen = this.generation;
     this.paging = true;
     try {
-      const page = await this.request('&before=' + cursor);
+      const refreshed = this.snapshot.series?.revalidated;
+      const page = await this.request('&before=' + cursor + (refreshed ? '&refresh=1' : ''));
       const latest = this.snapshot.series;
-      if (this.generation === gen && latest?.before === cursor)
+      if (this.generation === gen && latest?.before === cursor && latest.revalidated === refreshed)
         this.publish({ series: { ...latest, before: page.before, bars: page.bars.concat(latest.bars) } });
     } catch {
       if (gen === this.generation) this.publish({ error: '과거 봉 조회 실패' });

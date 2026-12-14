@@ -1917,12 +1917,16 @@ def chart_data_bundle(ticker: str, timeframe: str, session_policy: str = "regula
     This intentionally rejects a mismatched frame instead of substituting daily
     bars for an unavailable intraday request.
     """
-    from dashboard import chart_data_policy
 
     requested = str(timeframe or "1d").lower().strip() or "1d"
+    return _prepare_chart_bundle(ticker, requested, session_policy, ohlc_tf(ticker, requested))
+
+
+def _prepare_chart_bundle(ticker: str, requested: str, session_policy: str, hist) -> dict:
+    from dashboard import chart_data_policy
+
     market = "kr" if str(ticker or "").upper().endswith((".KS", ".KQ")) else "us"
     exchange_timezone = "Asia/Seoul" if market == "kr" else "America/New_York"
-    hist = ohlc_tf(ticker, requested)
     prepared = None
     actual = requested
     if hist is not None and not getattr(hist, "empty", True):
