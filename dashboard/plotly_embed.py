@@ -163,7 +163,8 @@ _TEMPLATE = r"""
     #readout .edit-action svg {margin:0}
     #readout .edit-action {width:32px}
   }
-  .drawing-editor {position:absolute; z-index:5; overflow:hidden; pointer-events:none; touch-action:none; outline:none}
+  .drawing-editor {position:absolute; top:0; left:0; width:0; height:0; z-index:5;
+    overflow:hidden; pointer-events:none; touch-action:none; outline:none}
   .drawing-editor .grip {pointer-events:stroke; stroke:transparent; stroke-width:14; cursor:move}
   .drawing-editor .knob {pointer-events:all; fill:var(--e-panel); stroke:var(--ink); stroke-width:2; cursor:crosshair}
   .drawing-editor .width {cursor:ns-resize; fill:var(--ink); stroke:var(--e-panel)}
