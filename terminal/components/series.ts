@@ -42,6 +42,7 @@ export function ready() {
   start = 0;
 }
 
+class ProviderDelay extends Error {}
 // Each symbol/interval has one request queue even in a four-pane workspace.
 class Feed {
   snapshot: Snapshot = {};
@@ -50,7 +51,10 @@ class Feed {
   controller?: AbortController;
   timer?: number;
   paging = false;
-  constructor(readonly key: string) {}
+  constructor(
+    readonly key: string,
+    readonly intraday: boolean,
+  ) {}
   read = () => this.snapshot;
   publish(change: Snapshot) {
     this.snapshot = { ...this.snapshot, ...change };
@@ -88,6 +92,7 @@ class Feed {
     const r = await fetch('/api/v1/bars?' + this.key + suffix, {
       signal: AbortSignal.any([this.controller!.signal, AbortSignal.timeout(18000)]),
     });
+    if (r.status === 503) throw new ProviderDelay('시세 공급자 지연');
     if (!r.ok)
       throw Error(
         r.status === 401
@@ -102,10 +107,24 @@ class Feed {
     const old = this.snapshot.series;
     if (!old) this.publish({ loading: true });
     try {
-      const next = await this.request(
-        old ? `&refresh=1&since=${old.asOf}&basis=${encodeURIComponent(old.adjustment)}` : '',
-      );
-      next.revalidated = !!old;
+      // Cold intraday history may require stitching 90–180 local session files.
+      // Try the bounded provider window before opening that archive.
+      let fresh = !!old || this.intraday;
+      let next: Series;
+      try {
+        next = await this.request(
+          old
+            ? `&refresh=1&since=${old.asOf}&basis=${encodeURIComponent(old.adjustment)}`
+            : fresh
+              ? '&refresh=1'
+              : '',
+        );
+      } catch (e) {
+        if (old || !fresh || generation !== this.generation || !(e instanceof ProviderDelay)) throw e;
+        fresh = false;
+        next = await this.request('');
+      }
+      next.revalidated = fresh;
       if (generation !== this.generation) return;
       const current = this.snapshot.series;
       if (current && !next.reset) {
@@ -122,7 +141,10 @@ class Feed {
         this.publish({ loading: false, error: e instanceof Error ? e.message : '시세 오류' });
     }
     if (generation === this.generation)
-      this.timer = window.setTimeout(() => this.refresh(generation), old ? 15000 : 1000);
+      this.timer = window.setTimeout(
+        () => this.refresh(generation),
+        old || this.snapshot.series?.revalidated ? 15000 : 1000,
+      );
   }
   older = async () => {
     const cursor = this.snapshot.series?.before;
@@ -153,7 +175,7 @@ export function useSeries(symbol: string, interval: string) {
           feeds.delete(id);
           break;
         }
-    feed = new Feed(key);
+    feed = new Feed(key, ['5m', '1h', '2h', '4h'].includes(interval));
     feeds.set(key, feed);
   }
   return {

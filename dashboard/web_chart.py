@@ -44,18 +44,22 @@ def _series(symbol: str, interval: str):
 def _live_series(symbol: str, interval: str):
     """Revalidate off the initial render path, bypassing the perpetual parquet cache."""
     import yfinance as yf
+    from yfinance.exceptions import YFRateLimitError
     from dashboard import views
     from providers.market_data import _history_cached
 
     if interval in {"1d", "1wk", "1mo"}:
         hist = _history_cached(symbol, period="max")
     else:
-        hist = yf.Ticker(symbol).history(
-            period="60d" if interval == "5m" else "730d",
-            interval="5m" if interval == "5m" else "1h",
-            auto_adjust=True,
-            timeout=8,
-        )
+        try:
+            hist = yf.Ticker(symbol).history(
+                period="60d" if interval == "5m" else "730d",
+                interval="5m" if interval == "5m" else "1h",
+                auto_adjust=True,
+                timeout=8,
+            )
+        except YFRateLimitError:
+            return None
     if hist is None or hist.empty:
         return None
     rule = {"1wk": "W-FRI", "1mo": "ME", "2h": "2h", "4h": "4h"}.get(interval)
@@ -124,7 +128,14 @@ def bars(request: Request):
     ):
         return JSONResponse({"error": "종목, 주기 또는 범위를 확인하세요."}, 400)
     live = query.get("refresh") == "1"
-    series = _live_series(symbol, interval) if live else _series(symbol, interval)
+    if live:
+        series = _live_series(symbol, interval)
+    else:
+        # Prefer a previously validated window without waiting on network I/O.
+        with _live_series.cache_condition:
+            series = _live_series.cache.get(_live_series.cache_key(symbol, interval))
+        if series is None:
+            series = _series(symbol, interval)
     if live and (series is None or (since is not None and series[0]["asOf"] < since)):
         return JSONResponse({"error": "공급자 갱신 지연"}, 503)
     if series is None:

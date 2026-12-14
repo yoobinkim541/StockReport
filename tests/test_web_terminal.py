@@ -122,6 +122,7 @@ def test_stale_revalidation_replaces_basis_and_rejects_regression(client, monkey
     try:
         first = client.get(url).json()
         assert first["adjustment"] == "adjusted"
+        assert client.get("/api/v1/bars?symbol=MSFT&interval=1d").json()["bars"] == first["bars"]
         cursor = first["bars"][-2][0]
         fresh = client.get(f"{url}&since={cursor}&basis=unknown").json()
         assert fresh["reset"] and len(fresh["bars"]) == 4
