@@ -89,7 +89,9 @@ def render():
     st.markdown("""<style>
       [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
       [data-testid="stHeader"] { display: none !important; }
-      .stMainBlockContainer { padding: 0.5rem 1rem 0 !important; max-width: 100% !important; }
+      [data-testid="stMain"] { scrollbar-width:none; scrollbar-gutter:auto; }
+      [data-testid="stMain"]::-webkit-scrollbar { display:none; }
+      .stMainBlockContainer { padding: 0.25rem 0.5rem 0 !important; max-width: 100% !important; }
       .stMainBlockContainer [data-testid="stVerticalBlock"] { gap: 0.5rem; }
       .tn-tape { display: none !important; }
       .st-key-price_header [data-testid=stHorizontalBlock] {
@@ -103,11 +105,26 @@ def render():
       .tn-chart-quote b {font-size:1.06rem}
       .tn-chart-quote strong {font-size:1.18rem}
       .tn-chart-quote small {font-size:.78rem; opacity:.7}
-      @media(max-width:850px) {
+      @media(max-width:850px) and (min-height:501px), (max-width:620px) {
         .st-key-price_header [data-testid=stHorizontalBlock] {grid-template-columns:auto 1fr auto; gap:6px}
         .st-key-price_header [data-testid=stColumn]:nth-child(2) {grid-row:2; grid-column:1/-1}
         .tn-chart-quote {gap:4px 8px}
         .tn-chart-quote b, .tn-chart-quote strong {font-size:.97rem}
+      }
+      @media(min-width:560px) and (max-height:500px) {
+        .stMainBlockContainer [data-testid=stVerticalBlock] {gap:4px}
+        .st-key-price_header [data-testid=stHorizontalBlock] {grid-template-columns:auto 1fr 122px auto; gap:6px}
+        .st-key-price_header [data-testid=stColumn]:nth-child(2) {grid-area:auto}
+        .tn-chart-quote {flex-wrap:nowrap; gap:6px; font-size:.8rem}
+        .tn-chart-quote b {overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.9rem}
+        .tn-chart-quote strong {font-size:1rem}
+        .tn-chart-quote span, .tn-chart-quote small {white-space:nowrap}
+        .stMainBlockContainer .st-key-price_controls [data-testid=stHorizontalBlock]:has(> [data-testid=stColumn]) {
+          grid-template-columns:max-content minmax(96px,1fr) 82px 70px max-content 88px;
+          gap:5px; overflow-x:auto; scrollbar-width:none;
+        }
+        .stMainBlockContainer .st-key-price_controls [data-testid=stColumn]:nth-child(n) {grid-area:auto}
+        .stMainBlockContainer .st-key-price_controls [data-testid=stButtonGroup] button {padding-inline:4px}
       }
     </style>""", unsafe_allow_html=True)
     t = _active_ticker()

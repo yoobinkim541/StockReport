@@ -21,17 +21,14 @@ function tnFitFrame() {
     if (box) { box.style.height = h + "px"; box.style.flex = "0 0 " + h + "px"; }
   };
   const top = fe.getBoundingClientRect().top + (main ? main.scrollTop : 0);
-  const avail = Math.floor(pw.innerHeight - top - 8);
-  if (avail < Math.min(420, pw.innerHeight * 0.5)) {   // 좁은 화면 — 컨트롤이 쌓여 화면을 거의 먹음: 스크롤해서 보는 큰 차트
-    const h = Math.max(320, Math.floor(pw.innerHeight * 0.75));
-    apply(h);
-    return h;
-  }
-  let h = avail;
+  const bottom = main ? Math.min(pw.innerHeight, main.getBoundingClientRect().top + main.clientHeight) : pw.innerHeight;
+  // Allow scrolling to auxiliary panels, but never expand a phone chart to
+  // three quarters of the screen on top of its existing header and controls.
+  let h = Math.max(180, Math.floor(bottom - top));
   apply(h);
   if (main) {   // 차트 뒤 작은 꼬리(실시간 피더·여백)만 흡수 — 리플레이 터미널처럼 큰 패널은 스크롤로 본다
     const over = main.scrollHeight - main.clientHeight;
-    if (over > 0 && over < 48) { h = Math.max(320, h - over); apply(h); }
+    if (over > 0 && over < 96) { h = Math.max(180, h - over); apply(h); }
   }
   return h;
 }

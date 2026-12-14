@@ -155,6 +155,8 @@ const savedKeys = Object.keys(_ls);
 if (savedKeys.length !== 1 || !savedKeys[0].startsWith("tndraw:")) fail("persist_save " + savedKeys);
 const savedDoc = JSON.parse(_ls[savedKeys[0]]);
 if (savedDoc.v !== 1 || savedDoc.shapes.length !== 1) fail("persist_doc");
+savedDoc.shapes[0].editable = false;
+_ls[savedKeys[0]] = JSON.stringify(savedDoc);
 // category 축 뷰 위치 복원 — 저장된 날짜를 실제 봉 인덱스로 바꿔야 첫 봉으로 튀지 않음.
 const NAIVE = ["2025-02-01 12:00:00", "2025-03-01 12:00:00"];
 _ls["tnview:TEST:1d:lin"] = JSON.stringify({view: NAIVE, ts: Date.now(), vm: 90 * 864e5});
@@ -175,6 +177,10 @@ const rs = gd.layout.shapes[gd.layout.shapes.length - 1];
 if (rs.y0 !== Math.round(rs.y0)) fail("persist_snapped_coords");   // 저장 전 스냅값 유지
 if (rs.name !== "tool-line" || rs.x0 !== 31 || rs.x1 !== 59)
   fail("legacy_trendline_edit_restore");
+const lockedY = rs.y1;
+rs.y1 = lockedY + 10;
+gd.emit("plotly_relayout", {["shapes["+BASE.length+"].y1"]:rs.y1});
+if (gd.layout.shapes.at(-1).y1 !== lockedY) fail("restored_lock_moved");
 
 // 6.5) 잔여 백로그 도구 — 채널(2단계)·피치포크·갠 팬·피보확장·타임존·순환선·엘리엇
 el("bt-mag").onclick({ target: el("bt-mag") });   // 자석 OFF — 좌표 기대값을 정확히 검증
@@ -210,6 +216,13 @@ gd.layout.shapes[edgeIdx].y1 = 152;
 gd.emit("plotly_relayout", {["shapes["+edgeIdx+"].y1"]:152});
 const changed = JSON.parse(_ls[savedKeys[0]]).shapes.filter(s=>s.name==="tool-chan");
 if (changed[1].y1 !== 162 || changed[2].y1 !== 157) fail("channel_edit_parallel");
+// A locked drawing survives bulk erase alongside the server overlays. Undo
+// brings the editable channel back as a group, not three separate strokes.
+el("bt-clear").onclick();
+const kept = JSON.parse(_ls[savedKeys[0]]).shapes;
+if (kept.length !== 1 || kept[0].editable !== false || kept[0].y1 !== lockedY) fail("clear_locked_line");
+el("bt-undo").onclick();
+if (gd.layout.shapes.length !== edgeIdx+3) fail("undo_clear_locked_line");
 gd._fullLayout = {_activeShapeIndex:edgeIdx+2};
 el("bt-erase").onclick();
 if (JSON.parse(_ls[savedKeys[0]]).shapes.some(s=>s.name==="tool-chan")) fail("erase_group");

@@ -122,6 +122,8 @@ _TEMPLATE = r"""
           --e-xh:#6b7684; --e-bub:#2a3340; }
   #wrap.tn-light { --e-panel:#ffffff; --e-text:#191f28; --e-border:#e5e8eb; --e-muted:#6b7684;
                    --e-xh:#8b95a1; --e-bub:#f2f4f6; }
+  html {scrollbar-width:none}
+  html::-webkit-scrollbar {display:none}
   body {margin:0}
   #wrap {font:13px Pretendard, -apple-system, sans-serif; color:var(--e-text); --ink:#8abaff}
   #wrap.tn-light {--ink:#145ebd}
@@ -149,6 +151,18 @@ _TEMPLATE = r"""
   .tbtn svg {width:16px; height:16px; vertical-align:middle; margin-right:8px; fill:none; stroke:currentColor;
     stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; pointer-events:none}
   #bt-clear:hover {color:#e56a70}
+  #readout .edit-action {flex:none; padding:4px 6px}
+  #readout .edit-action svg {margin-right:4px}
+  #readout .edit-action[hidden] {display:none}
+  .drawing-editor .locked .grip {cursor:pointer}
+  .drawing-editor .locked.selected .grip {stroke:var(--ink); stroke-width:7; opacity:.32}
+  #tools {scrollbar-width:none}
+  #tools::-webkit-scrollbar {display:none}
+  @media(max-width:940px) {
+    #readout .edit-action span {display:none}
+    #readout .edit-action svg {margin:0}
+    #readout .edit-action {width:32px}
+  }
   .drawing-editor {position:absolute; z-index:5; overflow:hidden; pointer-events:none; touch-action:none; outline:none}
   .drawing-editor .grip {pointer-events:stroke; stroke:transparent; stroke-width:14; cursor:move}
   .drawing-editor .knob {pointer-events:all; fill:var(--e-panel); stroke:var(--ink); stroke-width:2; cursor:crosshair}
@@ -169,11 +183,11 @@ _TEMPLATE = r"""
   #wrap.dock { display:grid; grid-template-columns:128px minmax(0, 1fr); gap:10px;
                align-items:start; width:100%; max-width:100%; overflow:hidden; }
   /* 도구는 줄어들지 않게(flex:0 0 auto) — 실측: 세로 독 높이가 모자라면 버튼이 납작하게 눌려
-     글자가 안 보였다. 넘치면 독만 얇은 스크롤. 100vh = iframe 높이. */
+     글자가 안 보였다. 넘치면 독 안에서만 스크롤. 100vh = iframe 높이. */
   #wrap.dock #tools { grid-column:1; flex-direction:column; flex-wrap:nowrap; align-items:stretch; gap:2px;
                       width:128px; min-width:0; max-width:128px; max-height:calc(100vh - 16px);
                       overflow-y:auto; overflow-x:hidden; margin:0; align-self:flex-start;
-                      position:sticky; top:0; z-index:3; padding-right:2px; scrollbar-width:thin; }
+                      position:sticky; top:0; z-index:3; padding-right:2px; }
   #wrap.dock #tools .tbtn {flex:0 0 auto; text-align:left; overflow:hidden; text-overflow:ellipsis}
   #wrap.dock .tsep {width:auto; height:1px; flex-shrink:0; margin:4px 8px}
   #wrap:not(.dock) kbd, #wrap.cmp kbd {display:none}
@@ -192,6 +206,8 @@ _TEMPLATE = r"""
        여러 줄로 줄바꿈돼 다닥다닥 붙어 탭·식별이 힘들었다. 한 줄 가로 스크롤로 바꾼다. */
     #tools { flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden; }
     .tbtn { flex:0 0 auto; }
+  }
+  @media (max-width:760px) and (min-height:380px), (max-width:540px) {
     #wrap.dock { display:block; overflow:visible; }
     #wrap.dock #tools { width:auto; max-width:none; max-height:none; flex-direction:row;
                         flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden; margin:0 0 6px 0;
@@ -199,11 +215,19 @@ _TEMPLATE = r"""
     #wrap.dock .tbtn { width:auto; flex:0 0 auto; }
     #wrap.dock.cmp #tools {flex-wrap:nowrap; overflow-x:auto}
     #tools kbd {display:none}
-    #readout {flex-wrap:wrap}
-    #tool-hint, #ohlcbar {flex:1 0 100%; order:1; font-size:11px; min-height:16px}
-    #tool-hint {white-space:normal}
-    #save-status {margin-left:auto}
+    #readout {flex-wrap:wrap; gap:2px}
+    #readout .tbtn {padding-inline:5px}
+    #tool-hint, #ohlcbar {flex:1 1 50%; order:1; font-size:11px; min-height:16px}
+    #save-status {margin-left:auto; order:2}
     #wrap .tbtn {min-height:36px}
+  }
+  @media (max-height:379px) and (min-width:541px) {
+    #wrap.dock:not(.cmp) {grid-template-columns:102px minmax(0,1fr); gap:4px}
+    #wrap.dock:not(.cmp) #tools {width:102px; max-height:100vh}
+    #wrap.dock.cmp #tools {flex-wrap:nowrap; overflow-x:auto}
+    #tools kbd {display:none}
+    #readout {gap:2px; min-height:32px; padding:0; margin-bottom:0}
+    #readout .tbtn {padding-inline:4px}
   }
 </style>
 <div id="wrap">
@@ -238,7 +262,7 @@ _TEMPLATE = r"""
   <span class="tsep"></span>
   <button id="bt-replay" class="tbtn" title="과거 시점으로 돌아가 한 봉씩 재생"><svg viewBox="0 0 20 20"><path d="M4 4v12M16 4L7 10l9 6z"/></svg>봉 재생</button>
   <button id="bt-erase" class="tbtn" title="선택한 도형 삭제 (Delete)"><svg viewBox="0 0 20 20"><path d="M3 12l9-9 5 5-9 9H7zM7 8l5 5m-4 4h9"/></svg>선택 삭제</button>
-  <button id="bt-clear" class="tbtn" title="이 차트의 그리기 전체 삭제 · 실행 취소 가능"><svg viewBox="0 0 20 20"><path d="M3 5h14M8 3h4M5 5l1 12h8l1-12M9 9v5m2-5v5"/></svg>전체 삭제</button>
+  <button id="bt-clear" class="tbtn" title="잠근 도형은 남기고 전체 삭제 · 실행 취소 가능"><svg viewBox="0 0 20 20"><path d="M3 5h14M8 3h4M5 5l1 12h8l1-12M9 9v5m2-5v5"/></svg>전체 삭제</button>
 </div>
 <div id="chartcol">
 <div id="readout">
@@ -250,6 +274,9 @@ _TEMPLATE = r"""
     <option value="1">1 px</option><option value="2" selected>2 px</option><option value="3">3 px</option>
     <option value="4">4 px</option>
   </select>
+  <button id="bt-copy" class="tbtn edit-action" title="선택 복사 (Ctrl/Cmd+C)" aria-label="선택 복사" hidden><svg viewBox="0 0 20 20"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M4 13H3V3h10v1"/></svg><span>복사</span></button>
+  <button id="bt-paste" class="tbtn edit-action" title="차트에 붙여넣기 (Ctrl/Cmd+V)" aria-label="붙여넣기" hidden disabled><svg viewBox="0 0 20 20"><path d="M7 4H4v13h12V4h-3M7 10h6M7 13h4"/><rect x="7" y="2" width="6" height="4" rx="1"/></svg><span>붙여넣기</span></button>
+  <button id="bt-lock" class="tbtn edit-action" title="위치 잠금" aria-label="위치 잠금" aria-pressed="false" hidden><svg viewBox="0 0 20 20"><rect x="4" y="8" width="12" height="9" rx="2"/><path d="M7 8V5a3 3 0 0 1 6 0v3M10 12v2"/></svg><span>위치 잠금</span></button>
   <span id="tool-hint" role="status"></span><span id="ohlcbar"></span>
   <button id="save-status" disabled aria-live="polite"></button>
 </div>
@@ -264,12 +291,12 @@ _TEMPLATE = r"""
   <input id="rp-slider" type="range" min="1" max="100" value="50" style="flex:1">
   <button id="rp-exit" class="tbtn" title="리플레이 종료">✕</button>
 </div>
+<div id="detail" style="display:none;margin-bottom:6px;padding:8px 12px;border:1px solid var(--e-border);
+  border-radius:8px;background:var(--e-panel);color:var(--e-text);overflow-wrap:anywhere;
+  font:12px 'JetBrains Mono', ui-monospace, monospace"></div>
 <div id="chart" style="width:100%;min-height:@@HEIGHT@@px"></div>
 </div>
 </div>
-<div id="detail" style="display:none;margin-top:6px;padding:8px 12px;border:1px solid var(--e-border);
-  border-radius:8px;background:var(--e-panel);color:var(--e-text);
-  font:12px 'JetBrains Mono', ui-monospace, monospace"></div>
 <script src="@@CDN@@"></script>
 <script>
 (function() {
@@ -327,11 +354,15 @@ _TEMPLATE = r"""
     if (!frameH) return @@HEIGHT@@;
     document.documentElement.style.overflow = "hidden";   // 안쪽 스크롤바 금지(독은 자체 스크롤)
     const top = gd.getBoundingClientRect().top + window.scrollY;
-    const h = Math.max(240, Math.floor(frameH - top - 8));
+    const h = Math.max(100, Math.floor(frameH - top));
     gd.style.minHeight = h + "px";
     return h;
   }
   fig.layout.height = fitVH ? vhFit() : @@HEIGHT@@;
+  if (fitVH) {
+    // The x-axis already has automargin; reserve only the visible tick row.
+    fig.layout.margin = {...fig.layout.margin, b:24};
+  }
   function watchChartSize() {
     if (!window.ResizeObserver) return;
     // Plotly freezes the measured width after an explicit height relayout.
@@ -355,7 +386,13 @@ _TEMPLATE = r"""
     };
     const observer = new ResizeObserver(fit);
     observer.observe(document.getElementById("chartcol"));
-    if (fitVH) window.parent.addEventListener("resize", fit);
+    if (fitVH) {
+      window.parent.addEventListener("resize", fit);
+      for (const id of ["readout","tools","replaybar","detail"]) observer.observe(document.getElementById(id));
+      // Streamlit lays out the header and live feed independently of this iframe.
+      const parent = window.frameElement?.closest(".stMainBlockContainer");
+      if (parent) observer.observe(parent);
+    }
     window.addEventListener("pagehide", () => {
       observer.disconnect();
       if (fitVH) window.parent.removeEventListener("resize", fit);
@@ -1888,9 +1925,31 @@ _TEMPLATE = r"""
     ["tool-cross",2], ["tool-chan",3], ["tool-reg",3],
   ]);
   let editor, selected = null, dragEdit = null;
+  const copyBtn = document.getElementById("bt-copy"), pasteBtn = document.getElementById("bt-paste");
+  const lockBtn = document.getElementById("bt-lock"), editHint = document.getElementById("tool-hint");
+  let clipboard = null;
+  const locked = s => groupSizes.has(s.name) && s.editable === false;
+  function selectionActions() {
+    const s = selected == null ? null : gd.layout.shapes[selected];
+    copyBtn.hidden = lockBtn.hidden = !s;
+    pasteBtn.hidden = !s && !clipboard;
+    pasteBtn.disabled = !clipboard;
+    if (!s) return;
+    const fixed = locked(s);
+    lockBtn.classList.toggle("on",fixed);
+    lockBtn.setAttribute("aria-pressed",String(fixed));
+    lockBtn.title = fixed ? "위치 잠금 해제" : "위치 잠금";
+    lockBtn.querySelector("span").textContent = fixed ? "잠금 해제" : "위치 잠금";
+    if (s.line?.color?.startsWith("#")) colorPicker.value = s.line.color;
+    widthPicker.value = String(Math.min(4, Math.max(1, Math.round(s.line?.width || 2))));
+    editHint.textContent = fixed ? "위치 잠김 · 잠금 해제 후 편집"
+      : groupSizes.get(s.name) === 3 ? "선 이동 · 원으로 기울기 · 사각형으로 폭 조절"
+      : s.xref === "paper" || s.yref === "paper" ? "드래그로 위치 조절" : "선 이동 · 양 끝점으로 길이와 기울기 조절";
+  }
   function deselectDrawing() {
     if (selected == null) return;
     selected = null;
+    selectionActions();
     editor.querySelector(".selected")?.classList.remove("selected");
     document.getElementById("tool-hint").textContent = "";
   }
@@ -1922,6 +1981,11 @@ _TEMPLATE = r"""
         svgNode(g, "line", {class:"grip", x1,y1,x2,y2,"data-row":j});
       }
       const rows = g.querySelectorAll("line");
+      if (locked(s)) {
+        g.classList.add("locked");
+        i += n;
+        continue;
+      }
       if (n === 2 || s.xref === "paper" || s.yref === "paper") {
         const cx = n === 2 ? rows[1].x1.baseVal.value : (s.xref === "paper" ? x._length/2 : px(s.x0));
         const cy = s.yref === "paper" ? y._length/2 : y.l2p(toY(s.y0));
@@ -1951,15 +2015,11 @@ _TEMPLATE = r"""
     deselectDrawing();
     selected = +g.dataset.start;
     g.classList.add("selected");
+    selectionActions();
+    if (locked(gd.layout.shapes[selected])) return;
     const rows = Array.from(g.querySelectorAll("line"), l => ({
       x1:l.x1.baseVal.value,y1:l.y1.baseVal.value,x2:l.x2.baseVal.value,y2:l.y2.baseVal.value
     }));
-    const s = gd.layout.shapes[selected];
-    if (s.line?.color?.startsWith("#")) colorPicker.value = s.line.color;
-    widthPicker.value = String(Math.min(4, Math.max(1, Math.round(s.line?.width || 2))));
-    document.getElementById("tool-hint").textContent = rows.length === 3
-      ? "선 이동 · 원으로 기울기 · 사각형으로 폭 조절"
-      : s.xref === "paper" || s.yref === "paper" ? "드래그로 위치 조절" : "선 이동 · 양 끝점으로 길이와 기울기 조절";
     dragEdit = {id:e.pointerId, x:e.clientX, y:e.clientY, rows, g, row:+e.target.dataset.row || 0,
                 end:+e.target.dataset.end, width:e.target.classList.contains("width")};
     editor.setPointerCapture(e.pointerId);
@@ -2027,8 +2087,7 @@ _TEMPLATE = r"""
     const shapes = toolSpace(gd.layout.shapes.slice(),toY);
     const anns = curAnns(), {xaxis:x,yaxis:y} = gd._fullLayout;
     const name = shapes[selected].name;
-    const nth = shapes.slice(baseShapeCount, selected).filter(a=>a.name === name).length / d.rows.length;
-    const label = anns.filter(a=>a.name === name)[nth];
+    const label = drawingLabel(shapes,anns,selected);
     // Apply a common axis delta, not the rounded SVG pixel positions. Repeated
     // moves must not slowly change the slope, width or stationary endpoints.
     const axisX = value => categoryX && typeof value === "number" ? value : x.d2l(value);
@@ -2050,22 +2109,95 @@ _TEMPLATE = r"""
         if (a.yref !== "paper") a["y"+k] += rowShift(d,j,dy);
       }
     }
-    const a = shapes[selected];
+    updateLabel(shapes[selected],label);
+    if (name === "tool-reg") {
+      // Once moved by hand this is no longer a fitted ±2σ regression.
+      if (label) anns.splice(anns.indexOf(label),1);
+      manualChannel(shapes,selected);
+    }
+    applyDraw(shapes,anns);
+  }
+
+  function manualChannel(shapes,start) {
+    const lines = shapes.splice(start,3);
+    for (const line of lines) line.name = "tool-chan";
+    shapes.splice(start,0,lines[1],lines[2],lines[0]);
+  }
+  function drawingLabel(shapes,anns,start) {
+    const name = shapes[start].name;
+    if (!name) return;
+    const nth = shapes.slice(baseShapeCount,start).filter(s=>s.name === name).length / (groupSizes.get(name) || 1);
+    return anns.filter(a=>a.name === name)[nth];
+  }
+  function updateLabel(a,label) {
+    const name = a.name;
     if (label && (name === "tool-hline" || name === "tool-cross")) {
       label.y = a.y0;
       label.text = "<b>"+fmtVal(a.y0)+"</b>";
     } else if (label && name === "tool-vline") {
       label.x = a.x0;
       label.text = new Date(toMs(a.x0)).toISOString().slice(0,10);
-    } else if (name === "tool-reg") {
-      // Once moved by hand this is no longer a fitted ±2σ regression.
-      if (label) anns.splice(anns.indexOf(label),1);
-      const lines = shapes.splice(selected,3);
-      for (const line of lines) line.name = "tool-chan";
-      shapes.splice(selected,0,lines[1],lines[2],lines[0]);
     }
-    applyDraw(shapes,anns);
   }
+
+  // A chart-local snapshot, not a reference: later edits and undo must not
+  // change what gets pasted. Never read or overwrite the system clipboard.
+  copyBtn.onclick = () => {
+    if (selected == null || dragEdit) return;
+    const shapes = gd.layout.shapes, count = groupSizes.get(shapes[selected].name);
+    const lines = shapes.slice(selected,selected+count);
+    const label = drawingLabel(shapes,curAnns(),selected);
+    clipboard = structuredClone({lines,label,copies:0});
+    if (lines[0].name === "tool-reg") {
+      manualChannel(clipboard.lines,0);
+      clipboard.label = null;
+    }
+    pasteBtn.disabled = false;
+    editHint.textContent = "복사됨 · 붙여넣기로 복제";
+  };
+  pasteBtn.onclick = () => {
+    if (!clipboard || dragEdit) return;
+    if (tool) setTool(null);
+    const {xaxis:x,yaxis:y} = gd._fullLayout;
+    const {lines,label} = structuredClone(clipboard);
+    const shapes = gd.layout.shapes.slice(), anns = curAnns();
+    selected = shapes.length;
+    shapes.push(...lines);
+    toolSpace(shapes,toY);
+    // Offset in screen space so the original stays selectable, including on log axes.
+    const a = shapes[selected], vertical = a.yref === "paper" || (a.xref !== "paper" && a.x0 === a.x1);
+    const axis = vertical ? x : y;
+    const xv = v => categoryX && typeof v === "number" ? v : x.d2l(v);
+    const mid = vertical ? x.l2p(xv(a.x0)) : y.l2p((a.y0+a.y1)/2);
+    const dir = mid < axis._length/2 ? 1 : -1;
+    const distance = 20 * ++clipboard.copies;
+    const target = ((mid + dir * distance) % axis._length + axis._length) % axis._length;
+    const offset = axis.p2l(target) - axis.p2l(mid);
+    for (let i=selected; i<shapes.length; i++) {
+      const line = shapes[i];
+      line.editable = true;
+      if (vertical) {
+        const v = xv(line.x0)+offset;
+        line.x0 = line.x1 = categoryX ? v : drawingX(v);
+      } else if (line.yref !== "paper") {
+        line.y0 += offset;
+        line.y1 += offset;
+      }
+    }
+    if (label) { updateLabel(shapes[selected],label); anns.push(label); }
+    applyDraw(shapes,anns);
+    selectionActions();
+    editor.focus({preventScroll:true});
+  };
+  lockBtn.onclick = () => {
+    if (selected == null || dragEdit) return;
+    const shapes = gd.layout.shapes.slice(), first = shapes[selected];
+    const editable = locked(first);
+    for (let i=selected; i<selected+groupSizes.get(first.name); i++) shapes[i] = {...shapes[i],editable};
+    applyDraw(toolSpace(shapes,toY),curAnns());
+    selectionActions();
+    editor.focus({preventScroll:true});
+  };
 
   function mountEditor() {
     editor = svgNode(gd, "svg", {class:"drawing-editor",tabindex:-1,"aria-label":"선과 채널 편집"});
@@ -2120,9 +2252,10 @@ _TEMPLATE = r"""
     // 새 draw 이벤트인데 마지막 도형이 이미 우리가 만든 tool-* 도형이면 = applyDraw 자기 메아리
     // (진짜 새 draw 는 항상 무명 raw 도형을 append) → 재처리 금지(무한 루프 차단·drift 방지)
     if (isNew && String(sh.name || "").startsWith("tool-")) return true;
-    if (sh.yref && sh.yref !== "y") return true; // 가격 패널 외(거래량·RSI) — 제외
     // 서버 도형(평단선·현재가선)은 사용자 편집/자석 대상 아님 — 스냅이 평단을 움직이면 안 됨
     if (idx < baseShapeCount) return false;
+    if (!isNew && locked(sh)) { restore(JSON.parse(current)); return false; }
+    if (sh.yref && sh.yref !== "y") return true; // 가격 패널 외(거래량·RSI) — 제외
     if (!isNew && sh.name === "tool-hline") {
       const key = `shapes[${idx}].y1`;
       sh.y0 = sh.y1 = e[key] == null ? sh.y0 : toY(e[key]);
@@ -2250,14 +2383,24 @@ _TEMPLATE = r"""
       "세션 프로파일 — 최근 10세션 · 다시 클릭=갱신 · 🗑 지우기로 제거";
   };
 
-  document.getElementById("bt-clear").onclick = () => {   // 서버 오버레이만 남기고 제거
-    // 도형 = 보존 복사본으로 되돌림(직접 그린 것·도구 도형 모두 제거·인덱스 밀림 무관).
-    // 주석 = 이름 필터 (tn-hi/tn-lo 콜아웃은 팬 중 갱신되므로 복사본 복원 금지)
+  document.getElementById("bt-clear").onclick = () => {
     if (tool) setTool(null);
     deselectDrawing();
     clearVwaps();
-    const anns = curAnns().filter((a) => !String(a.name || "").startsWith("tool-"));
-    applyDraw((gd.layout.shapes || []).slice(0, baseShapeCount), anns);
+    const all = gd.layout.shapes || [], labels = curAnns();
+    const shapes = all.slice(0,baseShapeCount);
+    const anns = labels.filter(a=>!String(a.name || "").startsWith("tool-"));
+    for (let i=baseShapeCount; i<all.length;) {
+      const n = groupSizes.get(all[i].name) || 1;
+      if (locked(all[i])) {
+        shapes.push(...all.slice(i,i+n));
+        const label = drawingLabel(all,labels,i);
+        if (label) anns.push(label);
+      }
+      i += n;
+    }
+    applyDraw(toolSpace(shapes,toY),anns);
+    if (shapes.length > baseShapeCount) editHint.textContent = "잠근 도형은 유지했습니다";
     document.getElementById("detail").style.display = "none";
     if (replayCut !== null) replayApply();       // 리플레이 중이면 커튼은 유지 (일시 상태)
   };
@@ -2279,12 +2422,15 @@ _TEMPLATE = r"""
     }
     const name = shapes[idx].name;
     const count = groupSizes.get(name) || 1, start = groupStart(shapes,idx,count);
-    const nth = shapes.slice(baseShapeCount,start).filter(s=>s.name === name).length / count;
+    if (locked(shapes[start])) {
+      hint.textContent = "위치 잠금을 해제한 뒤 삭제하세요";
+      return true;
+    }
+    const anns = curAnns();
+    const label = drawingLabel(shapes,anns,start);
     shapes.splice(start,count);
     deselectDrawing();
     fl._activeShapeIndex = null;
-    const anns = curAnns();
-    const label = anns.filter(a=>a.name === name)[nth];
     if (label && name) anns.splice(anns.indexOf(label),1);
     applyDraw(shapes,anns);
     hint.textContent = "";
@@ -2301,7 +2447,10 @@ _TEMPLATE = r"""
     if (t && (["INPUT","TEXTAREA","SELECT"].includes(t.tagName) || t.isContentEditable)) return;
     if (ev.altKey) return;
     if (ev.ctrlKey || ev.metaKey) {
-      if (key === "z" || key === "y") {
+      if (!ev.shiftKey && ((key === "c" && selected != null) || (key === "v" && clipboard))) {
+        ev.preventDefault();
+        (key === "c" ? copyBtn : pasteBtn).click();
+      } else if (key === "z" || key === "y") {
         ev.preventDefault();
         (key === "y" || ev.shiftKey ? redo : undo).click();
       }
