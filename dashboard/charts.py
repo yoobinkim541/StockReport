@@ -93,7 +93,7 @@ def _trading_rangebreaks(index, ticker: str = "") -> list[dict]:
     return breaks
 
 
-def _use_even_candle_axis(fig, index):
+def _use_even_candle_axis(fig, index, *, labels=None):
     """캔들 전용 x축 — 실제 시간 간격 대신 봉 순서로 균등 배치한다.
 
     Plotly datetime 축에 rangebreaks 를 섞으면 5분/시간봉이나 장기 월봉에서 캔들 폭이
@@ -108,14 +108,19 @@ def _use_even_candle_axis(fig, index):
     import pandas as pd
     from dashboard.trendlines import PROJ_BARS
 
-    cats = list(index)
+    cats = list(index) if labels is None else labels.tolist()
     step = None
     if len(index) >= 2:
         step = pd.Series(index).diff().median()
-        cats = cats + [index[-1] + step * i for i in range(1, PROJ_BARS + 1)]
+        future = [index[-1] + step * i for i in range(1, PROJ_BARS + 1)]
+        if labels is not None:
+            from dashboard.series_backend import axis_labels
+            future = axis_labels(pd.DatetimeIndex(future))
+        cats.extend(future)
+    # The iframe computes its own tick aliases after decoding the time axis.
+    aliases = _category_tick_alias(cats, step) if labels is None else None
     fig.update_xaxes(type="category", categoryorder="array",
-                     categoryarray=cats, rangebreaks=[],
-                     labelalias=_category_tick_alias(cats, step), nticks=8, tickangle=0)
+                     categoryarray=cats, rangebreaks=[], labelalias=aliases, nticks=8, tickangle=0)
     return fig
 
 
@@ -1021,25 +1026,12 @@ def heikin_ashi(hist):
     **표시용 변형** — 실제 체결가와 다르므로 콜아웃·평단선 비교는 근사임을 호출부가 표기.
     OHLC 없으면 원본 그대로 반환(graceful).
     """
-    import numpy as np
-    import pandas as pd
+    from dashboard import series_backend
     hist = normalize_ohlc_frame(hist)
     cols = set(getattr(hist, "columns", []))
     if hist is None or getattr(hist, "empty", True) or not {"Open", "High", "Low", "Close"} <= cols:
         return hist
-    o_, h_, l_, c_ = (hist[k].to_numpy(dtype=float) for k in ("Open", "High", "Low", "Close"))
-    ha_c = (o_ + h_ + l_ + c_) / 4.0
-    ha_o = np.empty_like(ha_c)
-    ha_o[0] = (o_[0] + c_[0]) / 2.0
-    for i in range(1, len(ha_c)):                     # 재귀 정의 — 벡터화 불가
-        ha_o[i] = (ha_o[i - 1] + ha_c[i - 1]) / 2.0
-    ha_h = np.maximum.reduce([h_, ha_o, ha_c])
-    ha_l = np.minimum.reduce([l_, ha_o, ha_c])
-    out = pd.DataFrame({"Open": ha_o, "High": ha_h, "Low": ha_l, "Close": ha_c},
-                       index=hist.index)
-    if "Volume" in cols:
-        out["Volume"] = hist["Volume"].to_numpy()
-    return out
+    return series_backend.heikin_ashi(hist)
 
 
 def _add_trend_lines(fig, items: list[dict]) -> None:
@@ -1105,7 +1097,7 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
                 keltner: bool = False, kama: bool = False, chandelier: bool = False,
                 show_aroon: bool = False, show_bbpct: bool = False, show_pvt: bool = False,
                 fundamentals=None, events=None, zones=None, fund_eps=None,
-                line_fill=None, baseline=None, hollow: bool = False):
+                line_fill=None, baseline=None, hollow: bool = False, embedded: bool = False):
     """가격 차트 + 기술적 분석 도구 (TradingView 풍 멀티패널).
 
     패널: 가격(+MA·BB·일목·추세선·평단·기간 최고/최저·현재가 라벨) / 거래량(방향색 바+MA20)
@@ -1148,6 +1140,13 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
     # 실제 빈 공간으로 남기지 않고, 장기 날짜축 rangebreaks 재계산 비용도 피한다.
     # 비교 모드는 서로 다른 거래 캘린더를 합쳐야 하므로 datetime 축을 유지한다.
     even_candle_axis = not cmp_mode
+    # Plotly deep-copies every timezone-aware Timestamp for every trace. Encode
+    # the time vector once; leave the frame and all indicator inputs untouched.
+    labels = None
+    if embedded and even_candle_axis and isinstance(hist.index, pd.DatetimeIndex) and not hist.index.hasnans:
+        from dashboard.series_backend import axis_labels
+        labels = axis_labels(hist.index)
+    times = hist.index if labels is None else labels
     rangebreaks = [] if even_candle_axis else _trading_rangebreaks(hist.index, ticker)
 
     # 하단 서브패널 — 순서 고정(거래량→RSI→MACD→스토→Aroon→%b→PVT→EPS→펀더멘털).
@@ -1211,13 +1210,13 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
             _add_hollow_candles(fig, hist, ticker or "OHLC")
         else:
             fig.add_trace(go.Candlestick(
-                x=hist.index, open=hist["Open"], high=hist["High"], low=hist["Low"],
+                x=times, open=hist["Open"], high=hist["High"], low=hist["Low"],
                 close=close, name=ticker or "OHLC",
                 increasing_line_color=_UP, decreasing_line_color=_DOWN,
                 increasing_fillcolor=_UP, decreasing_fillcolor=_DOWN, line=dict(width=1)))
     elif kind == "ohlc" and has_ohlc:
         fig.add_trace(go.Ohlc(
-            x=hist.index, open=hist["Open"], high=hist["High"], low=hist["Low"],
+            x=times, open=hist["Open"], high=hist["High"], low=hist["Low"],
             close=close, name=ticker or "OHLC",
             increasing_line_color=_UP, decreasing_line_color=_DOWN,
             line=dict(width=1)))
@@ -1232,7 +1231,7 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
             )
             mode = "lines+markers"
         fig.add_trace(_SC(
-            x=hist.index, y=close, name=ticker or "종가", mode=mode,
+            x=times, y=close, name=ticker or "종가", mode=mode,
             line=dict(color=_BLUE, width=2), marker=marker, fill=line_fill,
         ))
 
@@ -1245,24 +1244,24 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
                 + hist["Low"].rolling(52).min()) / 2).shift(26)                      # 선행스팬B
         # 구름 fill 은 양쪽 다 유효한 구간만 (선두 NaN 제거 — WebGL fill 아티팩트 방지)
         cloud = spa.notna() & spb.notna()
-        ci = hist.index[cloud]
+        ci = times[cloud]
         fig.add_trace(_SC(x=ci, y=spa[cloud], name="선행A",
                           line=dict(color="#26a69a", width=0.8), opacity=0.6))
         fig.add_trace(_SC(x=ci, y=spb[cloud], name="선행B(구름)",
                           line=dict(color="#ef5350", width=0.8), opacity=0.6,
                           fill="tonexty", fillcolor="rgba(120,140,180,0.12)"))
-        fig.add_trace(_SC(x=hist.index, y=h9, name="전환선(9)",
+        fig.add_trace(_SC(x=times, y=h9, name="전환선(9)",
                           line=dict(color="#22d3ee", width=1)))
-        fig.add_trace(_SC(x=hist.index, y=h26, name="기준선(26)",
+        fig.add_trace(_SC(x=times, y=h26, name="기준선(26)",
                           line=dict(color="#f59e0b", width=1)))
-        fig.add_trace(_SC(x=hist.index, y=close.shift(-26), name="후행스팬",
+        fig.add_trace(_SC(x=times, y=close.shift(-26), name="후행스팬",
                           line=dict(color="#e879f9", width=0.8, dash="dot")))
 
     # ── 이동평균 세트 ──
     for win in sorted(set(int(w) for w in (mas or []))):
         if len(close) >= win:
             fig.add_trace(_SC(
-                x=hist.index, y=close.rolling(win).mean(), name=f"MA{win}",
+                x=times, y=close.rolling(win).mean(), name=f"MA{win}",
                 line=dict(width=1.1, color=_MA_COLORS.get(win))))
 
     # ── 볼린저밴드 (20, ±2σ) ──
@@ -1270,7 +1269,7 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
         ma20 = close.rolling(20).mean()
         sd = close.rolling(20).std()
         bb_ok = ma20.notna() & sd.notna()
-        bi = hist.index[bb_ok]
+        bi = times[bb_ok]
         fig.add_trace(_SC(x=bi, y=(ma20 + 2 * sd)[bb_ok], name="BB상단",
                           line=dict(color="#8b93a7", width=0.8, dash="dot")))
         fig.add_trace(_SC(x=bi, y=(ma20 - 2 * sd)[bb_ok], name="BB하단",
@@ -1282,7 +1281,7 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
         k_mid = close.ewm(span=20, adjust=False).mean()
         k_atr = _atr_series(hist, 10)
         k_ok = k_mid.notna() & k_atr.notna()
-        ki = hist.index[k_ok]
+        ki = times[k_ok]
         fig.add_trace(_SC(x=ki, y=(k_mid + 2 * k_atr)[k_ok], name="켈트너 상단",
                           line=dict(color="#22d3ee", width=0.8, dash="dot")))
         fig.add_trace(_SC(x=ki, y=(k_mid - 2 * k_atr)[k_ok], name="켈트너 하단",
@@ -1293,16 +1292,16 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
 
     # ── KAMA (카우프만 적응 이동평균 10·2·30) — 추세=빠르게·횡보=느리게 ──
     if kama and len(close) >= 12:
-        fig.add_trace(_SC(x=hist.index, y=kama_series(close), name="KAMA(10·2·30)",
+        fig.add_trace(_SC(x=times, y=kama_series(close), name="KAMA(10·2·30)",
                           line=dict(color="#f59e0b", width=1.3)))
 
     # ── 샹들리에 엑시트 (22·3×ATR) — 트레일링 스탑 라인 ──
     if chandelier and has_ohlc and len(close) >= 22:
         c_atr = _atr_series(hist, 22)
-        fig.add_trace(_SC(x=hist.index, y=hist["High"].rolling(22).max() - 3 * c_atr,
+        fig.add_trace(_SC(x=times, y=hist["High"].rolling(22).max() - 3 * c_atr,
                           name="샹들리에 롱스탑",
                           line=dict(color=_GREEN, width=1, dash="dash")))
-        fig.add_trace(_SC(x=hist.index, y=hist["Low"].rolling(22).min() + 3 * c_atr,
+        fig.add_trace(_SC(x=times, y=hist["Low"].rolling(22).min() + 3 * c_atr,
                           name="샹들리에 숏스탑",
                           line=dict(color=_RED, width=1, dash="dash")))
 
@@ -1336,11 +1335,11 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
         else:
             up = (close.diff().fillna(0) >= 0).values
         vcolors = [_UP if u else _DOWN for u in up]
-        fig.add_trace(go.Bar(x=hist.index, y=vol, name="거래량", showlegend=False,
+        fig.add_trace(go.Bar(x=times, y=vol, name="거래량", showlegend=False,
                              marker=dict(color=vcolors), opacity=0.55),
                       row=vol_row, col=1)
         if len(vol) >= 20:
-            fig.add_trace(go.Scatter(x=hist.index, y=vol.rolling(20).mean(),
+            fig.add_trace(go.Scatter(x=times, y=vol.rolling(20).mean(),
                                      name="거래량 MA20", showlegend=False, line=dict(color=_GREEN, width=1)),
                           row=vol_row, col=1)
         # 거래량 축 = 상위 2% 분위 캡 — 역사적 스파이크가 축을 지배해 평상 막대가
@@ -1358,9 +1357,9 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
         rsi = _rsi_series(close)
         fig.add_hrect(y0=30, y1=70, fillcolor="rgba(120,130,180,0.08)", line_width=0,
                       row=rsi_row, col=1)
-        fig.add_trace(go.Scatter(x=hist.index, y=rsi, name="RSI(14)", showlegend=False,
+        fig.add_trace(go.Scatter(x=times, y=rsi, name="RSI(14)", showlegend=False,
                                  line=dict(color="#9333ea", width=1.2)), row=rsi_row, col=1)
-        fig.add_trace(go.Scatter(x=hist.index, y=rsi.rolling(14).mean(), name="RSI 시그널(14)", showlegend=False,
+        fig.add_trace(go.Scatter(x=times, y=rsi.rolling(14).mean(), name="RSI 시그널(14)", showlegend=False,
                                  line=dict(color="#3b82f6", width=1.2)), row=rsi_row, col=1)
         for lv, c in ((70, _RED), (30, _GREEN)):
             fig.add_hline(y=lv, line=dict(color=c, dash="dot", width=0.7), row=rsi_row, col=1)
@@ -1376,11 +1375,11 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
         signal = macd.ewm(span=9, adjust=False).mean()
         histo = macd - signal
         hcolors = [_UP if v >= 0 else _DOWN for v in histo.fillna(0)]
-        fig.add_trace(go.Bar(x=hist.index, y=histo, name="MACD 히스토", showlegend=False,
+        fig.add_trace(go.Bar(x=times, y=histo, name="MACD 히스토", showlegend=False,
                              marker=dict(color=hcolors), opacity=0.5), row=macd_row, col=1)
-        fig.add_trace(go.Scatter(x=hist.index, y=macd, name="MACD(12·26)", showlegend=False,
+        fig.add_trace(go.Scatter(x=times, y=macd, name="MACD(12·26)", showlegend=False,
                                  line=dict(color="#3b82f6", width=1.2)), row=macd_row, col=1)
-        fig.add_trace(go.Scatter(x=hist.index, y=signal, name="시그널(9)", showlegend=False,
+        fig.add_trace(go.Scatter(x=times, y=signal, name="시그널(9)", showlegend=False,
                                  line=dict(color="#f59e0b", width=1.2)), row=macd_row, col=1)
         fig.add_hline(y=0, line=dict(color=theme.AXIS_TEXT, dash="dot", width=0.7),
                       row=macd_row, col=1)
@@ -1395,9 +1394,9 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
         pctd = pctk.rolling(3).mean()                            # %D
         fig.add_hrect(y0=20, y1=80, fillcolor="rgba(120,130,180,0.08)", line_width=0,
                       row=stoch_row, col=1)
-        fig.add_trace(go.Scatter(x=hist.index, y=pctk, name="%K(14)", showlegend=False,
+        fig.add_trace(go.Scatter(x=times, y=pctk, name="%K(14)", showlegend=False,
                                  line=dict(color="#22d3ee", width=1.2)), row=stoch_row, col=1)
-        fig.add_trace(go.Scatter(x=hist.index, y=pctd, name="%D(3)", showlegend=False,
+        fig.add_trace(go.Scatter(x=times, y=pctd, name="%D(3)", showlegend=False,
                                  line=dict(color="#e879f9", width=1.1)), row=stoch_row, col=1)
         for lv, c in ((80, _RED), (20, _GREEN)):
             fig.add_hline(y=lv, line=dict(color=c, dash="dot", width=0.7), row=stoch_row, col=1)
@@ -1410,9 +1409,9 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
             lambda x: float(x.argmax()) / n_ar * 100, raw=True)
         ar_dn = hist["Low"].rolling(n_ar + 1).apply(
             lambda x: float(x.argmin()) / n_ar * 100, raw=True)
-        fig.add_trace(go.Scatter(x=hist.index, y=ar_up, name="Aroon Up", showlegend=False,
+        fig.add_trace(go.Scatter(x=times, y=ar_up, name="Aroon Up", showlegend=False,
                                  line=dict(color=_GREEN, width=1.2)), row=aroon_row, col=1)
-        fig.add_trace(go.Scatter(x=hist.index, y=ar_dn, name="Aroon Down", showlegend=False,
+        fig.add_trace(go.Scatter(x=times, y=ar_dn, name="Aroon Down", showlegend=False,
                                  line=dict(color=_RED, width=1.2)), row=aroon_row, col=1)
         fig.add_hline(y=70, line=dict(color=theme.AXIS_TEXT, dash="dot", width=0.7),
                       row=aroon_row, col=1)
@@ -1427,7 +1426,7 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
         pctb = (close - (b_ma - 2 * b_sd)) / (4 * b_sd).replace(0, float("nan"))
         fig.add_hrect(y0=0, y1=1, fillcolor="rgba(120,130,180,0.08)", line_width=0,
                       row=bbpct_row, col=1)
-        fig.add_trace(go.Scatter(x=hist.index, y=pctb, name="%b(20·2σ)", showlegend=False,
+        fig.add_trace(go.Scatter(x=times, y=pctb, name="%b(20·2σ)", showlegend=False,
                                  line=dict(color="#22d3ee", width=1.2)), row=bbpct_row, col=1)
         for lv, c in ((1.0, _RED), (0.0, _GREEN)):
             fig.add_hline(y=lv, line=dict(color=c, dash="dot", width=0.7),
@@ -1437,10 +1436,10 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
     # ── PVT 패널 — 가격 거래량 트렌드 (등락률×거래량 누적 · OBV 계열) ──
     if pvt_row:
         pvt = (close.pct_change().fillna(0) * hist["Volume"]).cumsum()
-        fig.add_trace(go.Scatter(x=hist.index, y=pvt, name="PVT", showlegend=False,
+        fig.add_trace(go.Scatter(x=times, y=pvt, name="PVT", showlegend=False,
                                  line=dict(color="#e879f9", width=1.2)), row=pvt_row, col=1)
         if len(pvt) >= 20:
-            fig.add_trace(go.Scatter(x=hist.index, y=pvt.rolling(20).mean(),
+            fig.add_trace(go.Scatter(x=times, y=pvt.rolling(20).mean(),
                                      name="PVT MA20", showlegend=False,
                                      line=dict(color="#3b82f6", width=1)), row=pvt_row, col=1)
         fig.update_yaxes(row=pvt_row, col=1, nticks=3)
@@ -1547,7 +1546,7 @@ def price_chart(hist, ticker: str = "", *, kind: str = "line", avg_cost=None,
         _log_fixup_price_annotations(fig)
     _t(fig)
     if even_candle_axis:
-        _use_even_candle_axis(fig, hist.index)
+        _use_even_candle_axis(fig, hist.index, labels=labels)
     if rangebreaks:
         fig.update_xaxes(rangebreaks=rangebreaks)
     if panes > 1:

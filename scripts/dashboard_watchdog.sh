@@ -80,7 +80,7 @@ if [ -n "$PID" ]; then
                       "$PROJECT_DIR"/agent_console "$PROJECT_DIR"/reports \
                       "$PROJECT_DIR"/bot "$PROJECT_DIR"/lib "$PROJECT_DIR"/config \
                       "$PROJECT_DIR"/*.py \
-                      \( -name '*.py' -o -path "$PROJECT_DIR/dashboard/reconnect.js" \) \
+                      \( -name '*.py' -o -name 'series_core.c' -o -path "$PROJECT_DIR/dashboard/reconnect.js" \) \
                       -not -path '*/__pycache__/*' \
                       -newermt "@${THRESH}" -print -quit 2>/dev/null)"
         if [ -n "$NEWER" ]; then

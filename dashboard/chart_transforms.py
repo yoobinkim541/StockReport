@@ -157,24 +157,8 @@ def _heikin_ashi(frame: pd.DataFrame, chart_type: str, _params: Mapping[str, Any
     if frame.empty:
         return ChartTransformResult(frame, "candlestick", "time", True, _metadata(chart_type))
 
-    open_, high, low, close = (frame[column].to_numpy(dtype=float) for column in ("Open", "High", "Low", "Close"))
-    ha_close = (open_ + high + low + close) / 4.0
-    ha_open = np.empty_like(ha_close)
-    ha_open[0] = (open_[0] + close[0]) / 2.0
-    for index in range(1, len(ha_open)):
-        ha_open[index] = (ha_open[index - 1] + ha_close[index - 1]) / 2.0
-    out = pd.DataFrame(
-        {
-            "Open": ha_open,
-            "High": np.maximum.reduce([high, ha_open, ha_close]),
-            "Low": np.minimum.reduce([low, ha_open, ha_close]),
-            "Close": ha_close,
-        },
-        index=frame.index,
-    )
-    if "Volume" in frame:
-        out["Volume"] = frame["Volume"].to_numpy(copy=True)
-    return ChartTransformResult(out, "candlestick", "time", True, _metadata(chart_type))
+    from dashboard.series_backend import heikin_ashi
+    return ChartTransformResult(heikin_ashi(frame), "candlestick", "time", True, _metadata(chart_type))
 
 
 def _renko(frame: pd.DataFrame, chart_type: str, params: Mapping[str, Any]) -> ChartTransformResult:

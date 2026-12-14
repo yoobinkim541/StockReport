@@ -13,6 +13,7 @@ function tnFitFrame() {
   let fe, pw;
   try { fe = window.frameElement; pw = window.parent; } catch (e) { return 0; }
   if (!fe || !pw || pw === window) return 0;
+  if (fe.scrolling !== "no") fe.scrolling = "no";
   const box = fe.parentElement && fe.parentElement.dataset.testid === "stElementContainer"
     ? fe.parentElement : null;
   const main = pw.document.querySelector('[data-testid="stMain"]');
@@ -38,6 +39,7 @@ function tnFitContent(el) {
   let fe;
   try { fe = window.frameElement; } catch (e) { return; }
   if (!fe || !el) return;
+  fe.scrolling = "no";
   const box = fe.parentElement && fe.parentElement.dataset.testid === "stElementContainer"
     ? fe.parentElement : null;
   const fit = () => {

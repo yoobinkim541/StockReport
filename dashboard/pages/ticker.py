@@ -305,15 +305,21 @@ def _chart_events(ticker, df, ev_sel) -> tuple[list, list]:
 
 
 @st.fragment(run_every=8)
-def _price_chart_live(ticker, hist, avg_cost, trades, fullscreen: bool = False):
-    """⚡ 자동 갱신 차트 — 8초 fragment 재실행 (실시간가는 피더가 클라이언트 패치).
+def _live_price_feed(ticker, store_key):
+    price = (cached.realtime_quote(ticker) or {}).get("price")
+    st.iframe(plotly_embed.realtime_feed_html(store_key, price), height=1)
 
-    live 모드의 메인 차트 html 은 **바이트 안정** — 실시간가를 서버에서 bake 하면
-    8초마다 srcdoc 이 바뀌어 iframe 재마운트(그리던 드로잉 리셋 + 수 MB 재전송)가
-    일어난다. 대신 초소형 피더 컴포넌트가 localStorage 로 가격을 push 하고 차트
-    iframe 이 마지막 봉·현재가선만 in-place 패치 (plotly_embed live 경로).
-    """
-    _price_chart(ticker, hist, avg_cost, trades, fullscreen, live=True)
+
+def _price_chart_live(ticker, hist, avg_cost, trades, fullscreen: bool = False):
+    # The quote fragment patches the last candle every 8s. Refresh the full
+    # series only once a minute unless the chart requires a server transform.
+    server = st.session_state.get("_chart_server_live", False)
+
+    @st.fragment(run_every=8 if server else 60)
+    def render():
+        _price_chart(ticker, hist, avg_cost, trades, fullscreen, live=True)
+
+    render()
 
 
 @st.fragment
@@ -1160,6 +1166,10 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
         }
         trades = chart_replay_ui.records_until(trades or [], replay_context["as_of"])
         _client_rt = False
+    if live and (not _client_rt) != st.session_state.get("_chart_server_live", False):
+        # Re-register the timer only when switching between client and server modes.
+        st.session_state["_chart_server_live"] = not _client_rt
+        st.rerun(scope="app")
     # 로그 스케일은 비교(%) 모드와 공존 불가 — 비교 시 자동 비활성
     use_log = bool(log_scale) and not compare
     _df_events = df   # 이벤트 조립용 원본 참조 — HA 변환은 Dividends 열을 보존 안 함
@@ -1214,7 +1224,7 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
         document,
         df,
         chart_kwargs=dict(
-        avg_cost=avg_cost, trades=trades, view_days=view_days, mas=mas,
+        embedded=not legacy, avg_cost=avg_cost, trades=trades, view_days=view_days, mas=mas,
         show_rsi=show_rsi, show_rsi_div=show_rsi_div, bollinger="볼린저 밴드" in top,
         ichimoku="일목균형표" in top, trend_lines=tls, show_volume=show_vol,
         supertrend="슈퍼트렌드" in top, envelope="엔벨로프" in top,
@@ -1281,9 +1291,6 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
             st.session_state["_draw_dense"] = True
             _rerun_chart_fragment()
         st.iframe(prepared.html, height=prepared.component_height)
-        if _client_rt:
-            _rtp = (cached.realtime_quote(ticker) or {}).get("price")
-            st.iframe(plotly_embed.realtime_feed_html(_sk, _rtp), height=1)
     elif legacy:
         try:
             event = st.plotly_chart(
@@ -1317,11 +1324,8 @@ def _price_chart(ticker, hist, avg_cost, trades, fullscreen: bool = False,
                 replay_revision=replay_context["revision"],
                 light=theme.is_light()),
             height=h + (16 if fullscreen else 164))   # 풀뷰 독 = 도구가 옆이라 위 여백 불필요
-        if _client_rt:
-            # ⚡ 피더 — <1KB 컴포넌트만 8초 재실행마다 재마운트(가격+신선도 push).
-            # 메인 차트 html 은 위에서 바이트 안정 → 드로잉·뷰·플롯 상태 유지.
-            _rtp = (cached.realtime_quote(ticker) or {}).get("price")
-            st.iframe(plotly_embed.realtime_feed_html(_sk, _rtp), height=1)
+    if _client_rt:
+        _live_price_feed(ticker, _sk)
     if fullscreen:   # 풀뷰는 차트만 — 분석·시리즈·알림은 종목 분석 화면에서
         chart_replay_ui.render_terminal(replay_context)
         return

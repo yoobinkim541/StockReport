@@ -79,6 +79,29 @@ def test_fig_json_keeps_tz_offset_and_intraday_minutes():
 
 
 
+def test_embedded_axis_preserves_repeated_dst_hour_and_sparse_markers():
+    hist = _hist(7)
+    hist.index = pd.date_range("2025-11-02 00:30", periods=7, freq="30min",
+                               tz="America/New_York").as_unit("us")
+    fig = charts.price_chart(hist, "T", kind="candle", show_volume=True, embedded=True)
+    fig.add_scatter(x=hist.index[[0, 3]], y=[100, 100])
+    full = json.loads(plotly_embed.fig_json(fig))
+    cats = full["layout"]["xaxis"]["categoryarray"]
+    assert cats[1] == "2025-11-02T01:00:00-04:00"
+    assert cats[3] == "2025-11-02T01:00:00-05:00"
+    assert [r[0] for r in json.loads(plotly_embed.price_bounds_json(hist))] == [
+        int(ts.timestamp() * 1000) for ts in hist.index
+    ]
+    compact = json.loads(plotly_embed.fig_json(fig, share_time=True))
+    assert compact["data"][-1]["x"] == [cats[0], cats[3]]
+    shared = compact.pop("sharedTime")
+    for i, length in shared["traces"]:
+        compact["data"][i]["x"] = cats[:length]
+    for axis in shared["axes"]:
+        compact["layout"][axis]["categoryarray"] = cats
+    assert compact == full
+
+
 def test_embed_drawing_tools_contract():
     """드로잉 도구 — 자석·수평선·피보나치·측정·지우기 툴바 + 스냅/도형 로직 계약."""
     hist = _hist()

@@ -33,10 +33,9 @@ def _plotlyjs_cdn() -> str:
 
 
 def _epoch_ms(index):
-    """DatetimeIndex → epoch ms int64 (asi8 는 naive·tz-aware 모두 UTC 기준 ns — ts.timestamp() 와 동일)."""
-    import numpy as np
+    """DatetimeIndex → epoch ms int64, independent of the provider's source resolution."""
     import pandas as pd
-    return (pd.DatetimeIndex(index).asi8 // 1_000_000).astype(np.int64)
+    return pd.DatetimeIndex(index).as_unit("ms").asi8
 
 
 def price_bounds_json(hist) -> str:
@@ -122,9 +121,10 @@ _TEMPLATE = r"""
           --e-xh:#6b7684; --e-bub:#2a3340; }
   #wrap.tn-light { --e-panel:#ffffff; --e-text:#191f28; --e-border:#e5e8eb; --e-muted:#6b7684;
                    --e-xh:#8b95a1; --e-bub:#f2f4f6; }
-  html {scrollbar-width:none}
-  html::-webkit-scrollbar {display:none}
-  body {margin:0}
+  /* Streamlit enables scrolling on every srcdoc. Only the tool strip scrolls;
+     the outer document follows the measured content or the remaining viewport. */
+  html, body {margin:0; overflow:hidden; scrollbar-width:none}
+  html::-webkit-scrollbar, body::-webkit-scrollbar {display:none}
   #wrap {font:13px Pretendard, -apple-system, sans-serif; color:var(--e-text); --ink:#8abaff}
   #wrap.tn-light {--ink:#145ebd}
   #tools, #readout {display:flex; gap:4px; align-items:center; flex-wrap:wrap; margin-bottom:4px}
@@ -151,6 +151,11 @@ _TEMPLATE = r"""
   .tbtn svg {width:16px; height:16px; vertical-align:middle; margin-right:8px; fill:none; stroke:currentColor;
     stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; pointer-events:none}
   #bt-clear:hover {color:#e56a70}
+  #bt-visibility:not(.on) .slash, #bt-visibility:not(.on) .show-label,
+  #bt-visibility.on .hide-label {display:none}
+  @media (max-width:380px) {
+    #readout:has(#bt-copy:not([hidden])) #bt-redo {max-width:36px; overflow:hidden; text-overflow:ellipsis}
+  }
   #readout .edit-action {flex:none; padding:4px 6px}
   #readout .edit-action svg {margin-right:4px}
   #readout .edit-action[hidden] {display:none}
@@ -268,6 +273,7 @@ _TEMPLATE = r"""
 <div id="chartcol">
 <div id="readout">
   <button id="bt-tools" class="tbtn" type="button" title="그리기 도구" aria-expanded="false">그리기</button>
+  <button id="bt-visibility" class="tbtn edit-action" title="선·채널 모두 숨기기" aria-label="선·채널 모두 숨기기" aria-pressed="false"><svg viewBox="0 0 20 20"><path d="M1 10Q10 -2 19 10Q10 22 1 10Z"/><circle cx="10" cy="10" r="3"/><path class="slash" d="M2 2l16 16"/></svg><span class="hide-label">선 숨기기</span><span class="show-label">선 표시</span></button>
   <button id="bt-undo" class="tbtn" title="실행 취소 (Ctrl+Z)" disabled>취소</button>
   <button id="bt-redo" class="tbtn" title="다시 실행 (Ctrl+Shift+Z)" disabled>다시 실행</button>
   <input id="stroke-color" type="color" value="#f59e0b" aria-label="선 색상" title="추세선·채널·수평선 색상">
@@ -307,6 +313,15 @@ _TEMPLATE = r"""
     return;
   }
   const fig = @@FIG@@;
+  // Candles, indicators and pane axes usually share the same time vector.
+  // Rehydrate only exact matches; sparse events and projected dates stay intact.
+  if (fig.sharedTime) {
+    const {traces, axes} = fig.sharedTime;
+    const cats = fig.layout.xaxis.categoryarray;
+    for (const [index, length] of traces) fig.data[index].x = cats.slice(0,length);
+    for (const axis of axes) fig.layout[axis].categoryarray = cats.slice();
+    delete fig.sharedTime;
+  }
   const bounds = @@BOUNDS@@;                     // [[ms, low, high, vol, open, close], ...] 시간 오름차순
   const gd = document.getElementById("chart");
   const fitVH = @@FIT_VH@@;                      // 풀뷰 — 부모 창 높이에 맞춰 리사이즈
@@ -353,7 +368,6 @@ _TEMPLATE = r"""
   function vhFit() {                             // 풀뷰 — iframe 을 창 남은 높이에 맞추고 차트는 그 안을 채움
     const frameH = tnFitFrame();
     if (!frameH) return @@HEIGHT@@;
-    document.documentElement.style.overflow = "hidden";   // 안쪽 스크롤바 금지(독은 자체 스크롤)
     const top = gd.getBoundingClientRect().top + window.scrollY;
     const h = Math.max(100, Math.floor(frameH - top));
     gd.style.minHeight = h + "px";
@@ -1010,6 +1024,7 @@ _TEMPLATE = r"""
   }
   function coordinates(item, writing) {
     const out = {...item};
+    if (writing && groupSizes.has(item.name)) delete out.visible;  // 화면 설정은 저장·실행 취소 대상 아님
     if (!item.xref || /^x\d*$/.test(item.xref)) {
       for (const key of ["x0", "x1", "x"]) {
         if (item[key] == null) continue;
@@ -1224,15 +1239,14 @@ _TEMPLATE = r"""
 
   function applyDrawingDoc(saved) {
     const axes = new Set(Object.keys(fig.layout).filter(k => k.startsWith("yaxis")).map(k => "y"+k.slice(5)));
-    const project = item => saved.coordinates === "time-price" ? coordinates(item, false) : item;
-    function restoreShape(item) {
+    function project(item) {
+      let shape = saved.coordinates === "time-price" ? coordinates(item, false) : item;
       // Early trend lines were unnamed Plotly drawings, not tool-line yet.
-      const shape = project(item);
       if (!shape.name && shape.type === "line" && (!shape.yref || shape.yref === "y") &&
           (!shape.xref || shape.xref === "x")) {
-        return {...shape, name:"tool-line", line:shape.line || stroke()};
+        shape = {...shape, name:"tool-line", line:shape.line || stroke()};
       }
-      return shape;
+      return linesHidden ? lineVisibility(shape) : shape;
     }
     const valid = item => !item.yref || item.yref === "paper" || axes.has(item.yref);
     const shapes = (gd.layout.shapes || []).slice(0, baseShapeCount);
@@ -1241,7 +1255,7 @@ _TEMPLATE = r"""
     const anns = curAnns().filter(a => !String(a.name || "").startsWith("tool-"));
     drawGuard++;
     Plotly.relayout(gd, {
-      shapes: shapes.concat(saved.shapes.filter(valid).map(restoreShape)),
+      shapes: shapes.concat(saved.shapes.filter(valid).map(project)),
       annotations: anns.concat(saved.anns.filter(valid).map(project)),
     }).then(() => { undraw(); drawEditor(); });
   }
@@ -1304,6 +1318,7 @@ _TEMPLATE = r"""
     }
     deselectDrawing();
     if (pending?.kind === "chan") restore(JSON.parse(current));
+    if (next && linesHidden) toggleLines();
     tool = (tool === next) ? null : next;
     pending = null;
     document.getElementById("bt-pan").classList.toggle("on", !tool);
@@ -1929,6 +1944,49 @@ _TEMPLATE = r"""
   const copyBtn = document.getElementById("bt-copy"), pasteBtn = document.getElementById("bt-paste");
   const lockBtn = document.getElementById("bt-lock"), editHint = document.getElementById("tool-hint");
   let clipboard = null;
+  const visibility = document.getElementById("bt-visibility");
+  const visibilityKey = sharedKey && !@@COMPACT@@ ? "tnhide:" + sharedKey : null;
+  let linesHidden = false;
+  function lineVisibility(item) {
+    if (!groupSizes.has(item.name)) return item;
+    const copy = {...item};
+    if (linesHidden) copy.visible = false;
+    else delete copy.visible;
+    return copy;
+  }
+  function visibilityControls() {
+    visibility.classList.toggle("on", linesHidden);
+    visibility.ariaPressed = String(linesHidden);
+    visibility.ariaLabel = visibility.title = linesHidden ? "선·채널 모두 표시" : "선·채널 모두 숨기기";
+    document.getElementById("bt-clear").disabled = linesHidden;
+    document.getElementById("bt-erase").disabled = linesHidden;
+  }
+  function toggleLines() {
+    if (dragEdit) return;
+    if (tool) setTool(null);
+    deselectDrawing();
+    linesHidden = !linesHidden;
+    visibilityControls();
+    if (visibilityKey) {
+      try {
+        if (linesHidden) sessionStorage.setItem(visibilityKey,"1");
+        else sessionStorage.removeItem(visibilityKey);
+      } catch (_) {}  // private browsing: keep this chart's in-memory setting
+    }
+    const shapes = gd.layout.shapes || [];
+    if (!shapes.some((s,i)=>i>=baseShapeCount && groupSizes.has(s.name))) return;
+    // Only change the rendered layer. No coordinate conversion, history entry or server write.
+    drawGuard++;
+    Plotly.relayout(gd, {
+      shapes:shapes.map((s,i)=>i<baseShapeCount ? s : lineVisibility(s)),
+      annotations:(gd.layout.annotations || []).map(lineVisibility),
+    }).then(()=>{ undraw(); drawEditor(); });
+  }
+  visibility.onclick = toggleLines;
+  if (visibilityKey) {
+    try { linesHidden = sessionStorage.getItem(visibilityKey) === "1"; } catch (_) {}
+    if (linesHidden) visibilityControls();
+  }
   const locked = s => groupSizes.has(s.name) && s.editable === false;
   function selectionActions() {
     const s = selected == null ? null : gd.layout.shapes[selected];
@@ -1964,7 +2022,7 @@ _TEMPLATE = r"""
     if (!editor || dragEdit) return;
     if (editor.firstChild) editor.replaceChildren();
     const shapes = gd.layout.shapes || [];
-    if (tool || shapes.length <= baseShapeCount) return;
+    if (linesHidden || tool || shapes.length <= baseShapeCount) return;
     const {xaxis:x,yaxis:y} = gd._fullLayout;
     Object.assign(editor.style, {left:x._offset+"px", top:y._offset+"px",
                                 width:x._length+"px", height:y._length+"px"});
@@ -2158,6 +2216,7 @@ _TEMPLATE = r"""
   };
   pasteBtn.onclick = () => {
     if (!clipboard || dragEdit) return;
+    if (linesHidden) toggleLines();
     if (tool) setTool(null);
     const {xaxis:x,yaxis:y} = gd._fullLayout;
     const {lines,label} = structuredClone(clipboard);
@@ -2312,6 +2371,7 @@ _TEMPLATE = r"""
   }
 
   function styleSelection() {
+    if (linesHidden) return;
     const shapes = toolSpace((gd.layout.shapes || []).slice(), toY);
     const idx = pending?.kind === "chan" ? shapes.length-1 : selected ?? gd._fullLayout?._activeShapeIndex;
     if (idx == null || idx < baseShapeCount || !shapes[idx]) return;
@@ -2409,6 +2469,7 @@ _TEMPLATE = r"""
   // ⌫ 선택 삭제 — 모드바(eraseshape) 를 숨겨 개별 도형 지우개가 사라졌던 것을 대체.
   // Plotly 는 클릭한 편집 가능 도형을 _activeShapeIndex 로 들고 있다. 서버 오버레이는 지우지 않는다.
   function eraseActiveShape() {
+    if (linesHidden) return false;
     const fl = gd._fullLayout || {};
     const idx = selected ?? fl._activeShapeIndex;
     const shapes = toolSpace((gd.layout.shapes || []).slice(), toY);
@@ -2803,7 +2864,7 @@ def _format_dates(idx, fmt: str) -> list[str]:
     return [s[:-2] + ":" + s[-2:] for s in idx.strftime(fmt + "%z")]
 
 
-def fig_json(fig) -> str:
+def fig_json(fig, *, share_time: bool = False) -> str:
     """fig → JSON (plotly 인코더 + 날짜 압축). fig.to_json() 과 plotly 해석 동일, 크기 ~1/3.
 
     plotly 기본 인코더는 naive 인덱스를 '1990-01-01T00:00:00.000000000'(29자), Timestamp 를
@@ -2860,14 +2921,34 @@ def fig_json(fig) -> str:
             if idx is not None:
                 found.append((tr, "x", idx))
     _walk(d.get("layout") or {})
+    cats = d.get("layout", {}).get("xaxis", {}).get("categoryarray", ())
     if found:
-        fmt = _date_fmt([v if isinstance(v, pd.DatetimeIndex) else pd.DatetimeIndex([v])
-                         for _, _, v in found])
+        # Embedded axes already have second-precision ISO labels. Markers and
+        # shorter overlays must use exactly that same string, including offset.
+        if len(cats) and isinstance(cats[0], str) and len(cats[0]) >= 19 and cats[0][10] == "T":
+            fmt = "%Y-%m-%dT%H:%M:%S"
+        else:
+            fmt = _date_fmt([v if isinstance(v, pd.DatetimeIndex) else pd.DatetimeIndex([v])
+                             for _, _, v in found])
         for container, key, v in found:
             if isinstance(v, pd.DatetimeIndex):
                 container[key] = _format_dates(v, fmt)
             else:
                 container[key] = _format_dates(pd.DatetimeIndex([v]), fmt)[0]
+    if share_time and len(cats):
+        cats = d["layout"]["xaxis"]["categoryarray"]
+        traces, axes = [], []
+        for i, trace in enumerate(d["data"]):
+            xs = trace.get("x")
+            if isinstance(xs, (list, np.ndarray)) and 0 < len(xs) <= len(cats) and np.array_equal(xs, cats[:len(xs)]):
+                traces.append((i, len(xs)))
+                del trace["x"]
+        for key, ax in d["layout"].items():
+            if key.startswith("xaxis") and key != "xaxis" and np.array_equal(ax.get("categoryarray"), cats):
+                axes.append(key)
+                del ax["categoryarray"]
+        if traces or axes:
+            d["sharedTime"] = {"traces": traces, "axes": axes}
     return to_json_plotly(d)
 
 
@@ -2951,7 +3032,7 @@ def pannable_chart_html(fig, hist, *, height: int = 460, view_days=None,
             .replace("@@LIGHTMODE@@", json.dumps(bool(light)))
             .replace("@@CONFIG@@", config)
             .replace("@@BOUNDS@@", bounds)
-            .replace("@@FIG@@", fig_json(fig)))      # fig JSON 은 마지막 (토큰 오염 차단)
+            .replace("@@FIG@@", fig_json(fig, share_time=category_x)))  # fig JSON 은 마지막
     return html
 
 

@@ -299,6 +299,7 @@ def _render_panel_chart(
         hist,
         chart_kwargs=dict(
         trades=alert_markers,
+        embedded=True,
         view_days=view_days,
         mas=(20, 60, 120, 200) if "이동평균선" in top else (),
         show_volume="거래량" in bottom,

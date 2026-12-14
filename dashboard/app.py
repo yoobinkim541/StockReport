@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 from datetime import datetime
+from importlib import import_module
 
 # streamlit run 은 sys.path[0]=dashboard/ 로 잡히므로 프로젝트 루트를 추가해야
 # `from dashboard import …`·providers/reports/ml import 가 동작한다(필수).
@@ -38,27 +39,32 @@ st.iframe(
     + "; path=/; max-age=31536000; SameSite=Lax'</script>",
     height=1)
 
-from dashboard.pages import ai_console, ai_wiki, chart_full, home, kr_etf, market, paper, portfolio, research, watchlist
-from dashboard.pages import ticker as ticker_pg
 
-_home_pg = st.Page(home.render, title="홈", icon=":material/home:", url_path="home", default=True)
-_portfolio_pg = st.Page(portfolio.render, title="포트폴리오", icon=":material/account_balance_wallet:",
-                        url_path="portfolio")
-_ticker_pg = st.Page(ticker_pg.render, title="종목 분석", icon=":material/search:", url_path="ticker")
-_kr_etf_pg = st.Page(kr_etf.render, title="국내 ETF", icon=":material/stacked_line_chart:", url_path="kr-etf")
-_market_pg = st.Page(market.render, title="시장·캘린더", icon=":material/calendar_month:", url_path="market")
-_paper_pg = st.Page(paper.render, title="모의투자", icon=":material/science:", url_path="paper")
-_research_pg = st.Page(research.render, title="리서치", icon=":material/query_stats:", url_path="research")
-_agent_pg = st.Page(ai_console.render, title="AI 콘솔", icon=":material/smart_toy:", url_path="agent")
-_chart_pg = st.Page(chart_full.render, title="차트 풀뷰", icon=":material/candlestick_chart:", url_path="chart")
-_watchlist_pg = st.Page(watchlist.render, title="관심종목", icon=":material/star:", url_path="watchlist")
+def _page(module, title, icon, path=None, *, default=False):
+    # Navigation needs page handles before authentication, not the pages' dependencies.
+    def render():
+        import_module(f"dashboard.pages.{module}").render()
+
+    return st.Page(render, title=title, icon=f":material/{icon}:", url_path=path or module, default=default)
+
+
+_home_pg = _page("home", "홈", "home", default=True)
+_portfolio_pg = _page("portfolio", "포트폴리오", "account_balance_wallet")
+_ticker_pg = _page("ticker", "종목 분석", "search")
+_kr_etf_pg = _page("kr_etf", "국내 ETF", "stacked_line_chart", "kr-etf")
+_market_pg = _page("market", "시장·캘린더", "calendar_month")
+_paper_pg = _page("paper", "모의투자", "science")
+_research_pg = _page("research", "리서치", "query_stats")
+_agent_pg = _page("ai_console", "AI 콘솔", "smart_toy", "agent")
+_chart_pg = _page("chart_full", "차트 풀뷰", "candlestick_chart", "chart")
+_watchlist_pg = _page("watchlist", "관심종목", "star")
 
 # 홈 보유표 행 클릭 → 종목 분석 자동 이동용 (switch_page 는 StreamlitPage 객체 필요)
 st.session_state["_ticker_page"] = _ticker_pg
 st.session_state["_kr_etf_page"] = _kr_etf_pg
 st.session_state["_chart_page"] = _chart_pg          # ⛶ 전체화면 풀차트 왕복용
 st.session_state["_portfolio_page"] = _portfolio_pg  # 홈 → 포트폴리오 전체 보기 링크
-_wiki_pg = st.Page(ai_wiki.render, title="AI 위키", icon=":material/menu_book:", url_path="wiki")
+_wiki_pg = _page("ai_wiki", "AI 위키", "menu_book", "wiki")
 st.session_state["_wiki_page"] = _wiki_pg        # AI 콘솔 위키 카드 → 위키 페이지 이동용
 
 _pages = [_home_pg, _portfolio_pg, _watchlist_pg, _ticker_pg, _kr_etf_pg, _chart_pg,
@@ -71,7 +77,9 @@ if not auth.password_gate():
     st.stop()
 
 # ── 사이드바: 단일 검색 셀렉트박스 (한글·영문·티커 타입어헤드) ────────────────
-_holdings = cached.holdings()
+nav = st.navigation(_pages)
+_fullscreen = nav.url_path == "chart"
+_holdings = [] if _fullscreen and st.session_state.get("ticker") else cached.holdings()
 _held = [h["ticker"] for h in _holdings if h.get("ticker")]
 st.session_state.setdefault("ticker", _held[0] if _held else "MSFT")
 
@@ -93,7 +101,8 @@ if _qtk:
         else:
             st.session_state["_nav_to_ticker"] = True  # st.navigation 이후 switch_page (기존 경로)
 
-with st.sidebar:
+
+def _sidebar():
     st.markdown("### 종목")
     _cur = st.session_state["ticker"]
     # 옵션 = 보유 우선 + 전체 유니버스. 현재 종목/정규화 가능한 대기입력이 유니버스 밖이면 앞에 보장.
@@ -191,7 +200,10 @@ with st.sidebar:
     else:
         st.caption("주식 모으기 계획은 버튼을 눌렀을 때 조회")
 
-nav = st.navigation(_pages)
+if not _fullscreen:
+    with st.sidebar:
+        _sidebar()
+
 # 사이드바에서 종목을 새로 고르면 종목 분석 페이지로 이동 (홈 행클릭과 동일 UX)
 if st.session_state.pop("_nav_to_ticker", False):
     st.switch_page(_ticker_pg)
@@ -202,6 +214,8 @@ if st.session_state.pop("_nav_to_kr_etf", False):
 if st.session_state.pop("_nav_to_paper", False):
     st.switch_page(_paper_pg)
 nav.run()
+if _fullscreen:
+    st.stop()  # The fullscreen chart has its own controls and no market tape.
 
 # 하단 시장 마퀴 띠 — 전 페이지 공통 (VIX·달러·코스피/닥·나스닥·선물 — 5분 캐시·graceful)
 try:

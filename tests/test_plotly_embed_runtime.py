@@ -91,6 +91,13 @@ gd.emit("plotly_relayout", { shapes: gd.layout.shapes });
 const hl = gd.layout.shapes.filter(s => s.name === "tool-hline");
 if (hl.length !== 1 || hl[0].xref !== "paper") fail("hline");
 if ((gd.layout.annotations || []).filter(a => a.name === "tool-hline").length !== 1) fail("hline_ann");
+const beforeHide = JSON.stringify([gd.layout.shapes,gd.layout.annotations,_ls]);
+el("bt-visibility").onclick();
+if (gd.layout.shapes.at(-1).visible !== false ||
+    gd.layout.annotations.find(a=>a.name==="tool-hline").visible !== false) fail("hline_label_visible");
+if (JSON.stringify(gd.layout.shapes.slice(0,BASE.length)) !== JSON.stringify(BASE)) fail("hid_overlay");
+el("bt-visibility").onclick();
+if (JSON.stringify([gd.layout.shapes,gd.layout.annotations,_ls]) !== beforeHide) fail("visibility_mutation");
 // 4) 측정 — rect 1 + 통계
 el("bt-meas").onclick();
 append(gd.layout.shapes.slice(BASE.length).concat([{ type: "rect", xref: "x", yref: "y",
@@ -112,7 +119,12 @@ gd.layout.shapes = gd.layout.shapes.concat([{ type: "line", xref: "x", yref: "y"
   x0: iso(D0), y0: 140, x1: iso(D0 + 864e5), y1: 141 }]);
 gd.emit("plotly_relayout", { shapes: gd.layout.shapes });
 if (gd.layout.shapes.filter((s) => s.name === "tool-cross").length !== 2) fail("cross_pair");
+el("bt-visibility").onclick();
+if (gd.layout.annotations.some(a=>["tool-vline","tool-cross"].includes(a.name) && a.visible!==false))
+  fail("axis_label_visible");
+if (gd.layout.shapes.some(s=>s.type==="rect" && s.visible===false)) fail("hid_measurement");
 el("bt-ray").onclick();
+if (gd.layout.shapes.some(s=>s.name==="tool-cross" && s.visible===false)) fail("drawing_still_hidden");
 gd.layout.shapes = gd.layout.shapes.concat([{ type: "line", xref: "x", yref: "y",
   x0: iso(D0), y0: 130, x1: iso(D1), y1: 150 }]);
 gd.emit("plotly_relayout", { shapes: gd.layout.shapes });
@@ -204,6 +216,13 @@ gd.layout.shapes = gd.layout.shapes.concat([{ type: "line", xref: "x", yref: "y"
 gd.emit("plotly_relayout", { shapes: gd.layout.shapes });
 const chan = gd.layout.shapes.filter((s) => s.name === "tool-chan");
 if (chan.length !== 3) fail("chan_lines " + chan.length);   // 기준+평행+중간
+const storedChannel = _ls[savedKeys[0]];
+el("bt-visibility").onclick();
+if (!gd.layout.shapes.slice(BASE.length).every(s=>s.visible===false)) fail("channel_or_locked_line_visible");
+if (_ls[savedKeys[0]] !== storedChannel) fail("visibility_saved_as_drawing");
+el("bt-visibility").onclick();
+if (gd.layout.shapes.slice(BASE.length).some(s=>s.visible===false) ||
+    gd.layout.shapes[BASE.length].editable !== false) fail("show_changed_lock");
 const par = chan[1];
 if (Math.abs((par.y0 - chan[0].y0) - (par.y1 - chan[0].y1)) > 1e-9) fail("chan_parallel");
 el("bt-undo").onclick();
