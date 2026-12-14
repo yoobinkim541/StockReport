@@ -13,6 +13,10 @@ from dashboard import chart_conditions, chart_replay, chart_workspace
 from ml.strategy_studio import StrategySpec, strategy_spec_hash
 
 
+class DrawingRevisionConflict(ValueError):
+    """The drawing changed on another chart since this editor loaded."""
+
+
 class ReplayRevisionConflict(ValueError):
     """Raised when a replay snapshot is saved from a stale revision."""
 
@@ -1093,6 +1097,7 @@ def save_chart_drawing_snapshot(
     drawing: dict[str, Any],
     *,
     source: str = "browser",
+    expected_version: int | None = None,
 ) -> dict[str, Any]:
     workspace_id = str(workspace_id or "").strip()
     store_key = str(store_key or "").strip()
@@ -1102,12 +1107,17 @@ def save_chart_drawing_snapshot(
         raise ValueError("store_key is required")
     if not isinstance(drawing, dict):
         raise ValueError("drawing must be an object")
+    if expected_version is not None or workspace_id == "ticker":
+        if type(expected_version) is not int or expected_version < 0:
+            raise ValueError("drawing version is required")
     drawing_json = _json(drawing)
     if len(drawing_json.encode("utf-8")) > 1_000_000:
         raise ValueError("drawing snapshot is too large")
     now = _now()
     with connect() as conn:
         with conn:
+            # Serialize the version check and update, including concurrent first saves.
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
                 SELECT version, created_at
@@ -1116,7 +1126,10 @@ def save_chart_drawing_snapshot(
                 """,
                 (workspace_id, store_key),
             ).fetchone()
-            version = int(row["version"] or 0) + 1 if row else 1
+            previous = int(row["version"]) if row else 0
+            if expected_version is not None and previous != expected_version:
+                raise DrawingRevisionConflict("drawing revision changed")
+            version = previous + 1
             created_at = row["created_at"] if row else now
             conn.execute(
                 """
@@ -1139,10 +1152,10 @@ def save_chart_drawing_snapshot(
                     now,
                 ),
             )
-    snapshot = get_chart_drawing_snapshot(workspace_id, store_key)
-    if snapshot is None:
-        raise RuntimeError("chart drawing snapshot was not saved")
-    return snapshot
+    # Return our own commit, never another writer's subsequent version.
+    return {"workspace_id": workspace_id, "store_key": store_key, "drawing": drawing,
+            "source": str(source or "browser"), "version": version,
+            "created_at": created_at, "updated_at": now}
 
 
 def get_chart_drawing_snapshot(workspace_id: str, store_key: str) -> dict[str, Any] | None:

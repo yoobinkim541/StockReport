@@ -13,8 +13,8 @@ def test_shared_drawings_are_scoped_and_clear_survives_reopen(monkeypatch, tmp_p
     key = "^GSPC:price"
     doc = {"v": 1, "coordinates": "time-price", "shapes": [{"name": "tool-line", "x0": "2026-03-05", "y0": 91}],
            "anns": [], "vwaps": []}
-    request = {"key": key, "op": "save", "doc": doc, "requestId": "test:1"}
-    assert bridge._snapshot(key, request)["ack"] == {"key": key, "op": "save", "requestId": "test:1"}
+    request = {"key": key, "op": "save", "doc": doc, "requestId": "test:1", "version": 0}
+    assert bridge._snapshot(key, request)["ack"] == {"key": key, "op": "save", "requestId": "test:1", "version": 1}
     assert bridge._snapshot(key)["doc"] == doc
     assert bridge._snapshot("^GSPC:pct")["doc"] is None
     assert bridge._snapshot("MSFT:price", request)["ack"]["error"]
@@ -22,7 +22,9 @@ def test_shared_drawings_are_scoped_and_clear_survives_reopen(monkeypatch, tmp_p
     assert bridge._snapshot(key, {**request, "doc": {**doc, "shapes": [None]}})["ack"]["error"]
     assert bridge._snapshot(key)["doc"] == doc
     cleared = {**doc, "shapes": []}
-    bridge._snapshot(key, {**request, "doc": cleared})
+    assert bridge._snapshot(key, {**request, "doc": cleared})["ack"]["conflict"]
+    assert bridge._snapshot(key)["doc"] == doc
+    bridge._snapshot(key, {**request, "doc": cleared, "version": 1})
     assert bridge._snapshot(key)["doc"] == cleared
 
 

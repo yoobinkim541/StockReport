@@ -490,7 +490,10 @@ def create_app() -> Flask:
                 store_key,
                 drawing,
                 source=str(payload.get("source") or "browser"),
+                expected_version=payload.get("version"),
             )
+        except storage.DrawingRevisionConflict as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 409
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
         return jsonify({"ok": True, "snapshot": snapshot})

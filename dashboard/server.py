@@ -6,6 +6,8 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware import Middleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from dashboard.web import WebGateway
+
 _INDEX = (Path(streamlit.__file__).with_name("static") / "index.html").read_bytes()
 _MODULE = b'<script type="module"'
 if _MODULE not in _INDEX:
@@ -72,4 +74,4 @@ class _DashboardShell:
         await self.app(scope, receive, send_shell)
 
 
-app = streamlit.App(Path(__file__).with_name("app.py"), middleware=[Middleware(_DashboardShell)])
+app = streamlit.App(Path(__file__).with_name("app.py"), middleware=[Middleware(WebGateway), Middleware(_DashboardShell)])

@@ -11,6 +11,7 @@ set -a; [ -f .env.laya ] && source .env.laya; set +a
 if [ -f dashboard/series_core.c ]; then
     bash scripts/build_chart_core.sh
 fi
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 exec .venv/bin/streamlit run dashboard/server.py \
   --server.port "${DASHBOARD_PORT:-8501}" \
   --server.address 127.0.0.1 \

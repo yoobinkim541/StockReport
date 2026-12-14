@@ -978,6 +978,7 @@ _TEMPLATE = r"""
   const past = [], future = [];
   let current;
   let loading = !!sharedKey, edited = false, inflight = null, queued = null, deadline;
+  let drawingVersion = null;
   function status(text, retry = null) {
     saveStatus.textContent = text;
     saveStatus.disabled = !retry;
@@ -1059,7 +1060,7 @@ _TEMPLATE = r"""
     clearTimeout(deadline);
     deadline = setTimeout(() => failed(op), 12000);
     window.parent.dispatchEvent(new CustomEvent("tn:drawing-request",
-      {detail:{key:sharedKey, op, doc, requestId}}));
+      {detail:{key:sharedKey, op, doc, requestId, version:drawingVersion}}));
   }
   function failed(op) {
     inflight = queued = null;
@@ -1070,16 +1071,23 @@ _TEMPLATE = r"""
   function onResponse({detail:r}) {
     if (r.key !== sharedKey) return;
     if (r.op === "load") {
-      if (!loading || edited) return;
+      if (!loading) return;
       clearTimeout(deadline);
       if (r.error) return failed("load");
       loading = false;
+      drawingVersion = r.version;
       const doc = normalizeDrawingDoc(r.doc);
       const cached = loadDrawings();
       if (cached?.unsent) {
         delete cached.unsent;
         if (JSON.stringify(cached) !== JSON.stringify(doc)) {
-          status("저장 재시도", () => saveDrawings(JSON.parse(current)));
+          drawingVersion = null;
+          status("로컬 변경 있음 · 서버 그림 교체", () => {
+            if (window.confirm("다른 화면의 변경 사항을 이 기기의 그림으로 교체할까요?")) {
+              drawingVersion = r.version;
+              saveDrawings(JSON.parse(current));
+            }
+          });
           return;
         }
       }
@@ -1094,7 +1102,13 @@ _TEMPLATE = r"""
     } else if (r.op === "save" && r.requestId === inflight) {
       clearTimeout(deadline);
       inflight = null;
+      if (r.conflict) {
+        queued = null;
+        drawingVersion = null;
+        return status("저장 충돌 · 로컬 보관 · 새로고침 필요");
+      }
       if (r.error) return failed("save");
+      drawingVersion = r.version;
       if (queued) {
         const next = queued;
         queued = null;
@@ -1109,6 +1123,7 @@ _TEMPLATE = r"""
     edited = true;
     const local = localWrite(doc, !!sharedKey);
     if (sharedKey) {
+      if (drawingVersion == null) return status("로컬 보관 · 새로고침 후 동기화");
       if (inflight) queued = doc;
       else request("save", doc);
     } else {

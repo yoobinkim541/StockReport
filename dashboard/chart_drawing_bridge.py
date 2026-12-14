@@ -8,6 +8,7 @@ from functools import lru_cache
 import streamlit as st
 
 from agent_console import storage
+from dashboard.drawing_document import valid_document
 
 WORKSPACE = "ticker"
 _COMPONENT_KEY = "chart_drawing_bridge"
@@ -22,9 +23,9 @@ export default function({setTriggerValue, data}) {
   // Only the latest chart may reply, even on an A → B → A symbol switch.
   const active = Symbol.for('stock-report.price-chart-bridge');
   window[active]?.();
-  const {key, doc, error, ack} = data;
+  const {key, doc, error, ack, version} = data;
   const respond = detail => window.dispatchEvent(new CustomEvent('tn:drawing-response', {detail}));
-  const load = {key, op:'load', doc, error};
+  const load = {key, op:'load', doc, error, version};
   function onRequest({detail}) {
     if (detail?.key !== key) return;
     if (detail.op === 'load' && !error) respond(load);
@@ -43,31 +44,27 @@ export default function({setTriggerValue, data}) {
 """
 
 
-def _valid_doc(doc: object) -> bool:
-    if not isinstance(doc, dict) or doc.get("v") != 1 or doc.get("coordinates") != "time-price":
-        return False
-    for name in ("shapes", "anns"):
-        items = doc.get(name)
-        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-            return False
-    anchors = doc.get("vwaps")
-    return isinstance(anchors, list) and all(isinstance(ms, (int, float)) for ms in anchors)
-
-
 def _snapshot(key: str, request: dict | None = None) -> dict:
-    data = {"key": key, "doc": None, "ack": None, "error": False}
+    data = {"key": key, "doc": None, "ack": None, "error": False, "version": 0}
     saving = request is not None and request.get("op") == "save"
     try:
         if saving:
             data["ack"] = {"key": key, "op": "save", "requestId": request.get("requestId")}
-            if request.get("key") != key or not _valid_doc(request.get("doc")):
+            if request.get("key") != key or not valid_document(request.get("doc")):
                 raise ValueError("invalid drawing request")
-            row = storage.save_chart_drawing_snapshot(WORKSPACE, key, request["doc"], source="chart_bridge")
+            row = storage.save_chart_drawing_snapshot(
+                WORKSPACE, key, request["doc"], source="chart_bridge", expected_version=request.get("version"),
+            )
+            data["ack"]["version"] = row["version"]
         else:
             row = storage.get_chart_drawing_snapshot(WORKSPACE, key)
         # An explicitly cleared document must supersede another device's cached drawings.
         if row is not None:
             data["doc"] = row["drawing"]
+            data["version"] = row["version"]
+    except storage.DrawingRevisionConflict:
+        data["error"] = True
+        data["ack"].update(error=True, conflict=True)
     except (sqlite3.Error, OSError, ValueError, RuntimeError):
         _LOG.exception("Chart drawing snapshot failed for %s", key)
         data["error"] = True
