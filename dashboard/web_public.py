@@ -1,7 +1,9 @@
-"""Public terminal: market data only. Watchlists, holdings and drawings stay in each visitor's browser.
+"""Public terminal: market data plus visitor accounts whose data the server cannot read.
 
-Nothing here reads the owner's accounts, broker sessions, mock accounts, conversations or drawings,
-and it never writes. Run it as its own process without the owner's ``.env``.
+Watchlists, holdings and drawings live in each visitor's browser; signed-in or sync-code visitors
+also keep a server copy that the browser encrypts first (``web_vault``). Nothing here reads the owner's accounts,
+broker sessions, mock accounts, conversations or drawings. Run it as its own process without the
+owner's ``.env``.
 """
 
 from __future__ import annotations
@@ -22,10 +24,10 @@ from starlette.routing import Mount, Route, Router
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
-from dashboard import web_chart, web_desk, web_wiki
+from dashboard import web_chart, web_desk, web_vault, web_wiki
 
 ROOT = Path(__file__).resolve().parents[1]
-SCREENS = ("home", "portfolio", "watchlist", "ticker", "chart", "kr-etf", "market", "research", "wiki")
+SCREENS = ("home", "portfolio", "watchlist", "ticker", "chart", "kr-etf", "market", "research", "wiki", "account")
 _SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9.^=-]{0,19}")
 # Provider work shares four cores with the owner's trading jobs; queue instead of fanning out.
 _WORKERS = anyio.CapacityLimiter(4)
@@ -152,6 +154,7 @@ def _routes(root: Path):
             Route("/api/v1/desk/{screen}", _bounded(desk)),
             Route("/api/v1/wiki", _bounded(web_wiki.graph)),
             Route("/api/v1/wiki/{key}", _bounded(web_wiki.article)),
+            *web_vault.routes,
             Mount("/_next/static", StaticFiles(directory=root / "_next/static", check_dir=False)),
             Route("/{screen}", _page),
         ]
@@ -187,13 +190,15 @@ class PublicGateway:
                 headers = MutableHeaders(scope=message)
                 ok = message["status"] < 400
                 policy = next((value for prefix, value in _MAX_AGE if path.startswith(prefix)), "no-cache")
-                headers["cache-control"] = policy if ok else "no-store"
+                private = path.startswith(web_vault.WRITE_PREFIXES)
+                headers["cache-control"] = policy if ok and not private else "no-store"
                 headers["x-content-type-options"] = "nosniff"
                 headers["referrer-policy"] = "strict-origin-when-cross-origin"
                 headers["content-security-policy"] = _CSP
             await send(message)
 
-        if scope["method"] not in ("GET", "HEAD"):
+        # Only accounts and encrypted vaults accept writes; they authenticate by header, never cookie.
+        if scope["method"] not in ("GET", "HEAD") and not path.startswith(web_vault.WRITE_PREFIXES):
             return await Response(status_code=405, headers={"allow": "GET, HEAD"})(scope, receive, headed)
         request = Request(scope)
         # Bound to 127.0.0.1 behind the Cloudflare tunnel, so this header is the visitor.

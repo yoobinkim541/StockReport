@@ -1,5 +1,5 @@
 [Unit]
-Description=Stock report public app (market data only, visitor data stays in browsers)
+Description=Stock report public app (market data; visitor data stays in browsers or browser-encrypted vaults)
 After=network.target
 
 [Service]

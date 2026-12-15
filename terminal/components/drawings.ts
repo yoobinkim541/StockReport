@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { PUBLIC } from './mode';
+import { touched } from './local';
 
 export type Shape = {
   name?: string;
@@ -122,6 +123,13 @@ export function useDrawings(symbol: string, scope: string) {
     void load();
     return () => ctrl.abort();
   }, [url, revision, draftKey, symbol, scope, deviceKey]);
+  useEffect(() => {
+    if (!PUBLIC) return;
+    // Sync or a restored backup replaced this device's drawings.
+    const again = () => setRevision((n) => n + 1);
+    window.addEventListener('sr:applied', again);
+    return () => window.removeEventListener('sr:applied', again);
+  }, []);
 
   async function save(next: Drawing) {
     if (PUBLIC) {
@@ -129,6 +137,7 @@ export function useDrawings(symbol: string, scope: string) {
         if (next.shapes.length || next.anns.length || next.vwaps.length)
           localStorage.setItem(deviceKey, JSON.stringify(next));
         else localStorage.removeItem(deviceKey);
+        touched(deviceKey);
         setStatus('이 기기에 저장됨');
       } catch {
         setStatus('브라우저 저장 공간 부족 · 이 탭에서만 유지');

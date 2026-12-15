@@ -14,8 +14,63 @@ export type Quote = {
 };
 
 const KEY = 'stockreport:book:v1';
-// Drawings use the chart's existing per-symbol keys so a backup carries them too.
+// Drawings use the chart's existing per-symbol keys so backups and sync carry them too.
 const BACKUP_PREFIXES = ['stockreport:', 'tndraw:'];
+const DIRTY = 'srsync:dirty';
+export const isPersonal = (key: string) => BACKUP_PREFIXES.some((p) => key.startsWith(p));
+
+/** Personal keys changed since the last sync; '*' means every local key. */
+export function dirtyKeys(): string[] {
+  try {
+    const keys = JSON.parse(localStorage.getItem(DIRTY) || '[]');
+    return Array.isArray(keys) ? keys : [];
+  } catch {
+    return [];
+  }
+}
+export function clearDirty(done: string[]) {
+  const left = dirtyKeys().filter((k) => !done.includes(k));
+  if (left.length) localStorage.setItem(DIRTY, JSON.stringify(left));
+  else localStorage.removeItem(DIRTY);
+}
+/** Records a personal change so sync can upload it. */
+export function touched(key: string) {
+  try {
+    const keys = dirtyKeys();
+    if (!keys.includes(key) && !keys.includes('*')) localStorage.setItem(DIRTY, JSON.stringify([...keys, key]));
+  } catch {}
+  window.dispatchEvent(new Event('sr:dirty'));
+}
+export function personalData() {
+  const data: Record<string, string> = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)!;
+    if (isPersonal(key)) data[key] = localStorage.getItem(key)!;
+  }
+  return data;
+}
+/** Makes `data` this device's personal data and tells open screens to reload. */
+export function replacePersonal(data: Record<string, string>) {
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const key = localStorage.key(i)!;
+    if (isPersonal(key) && !(key in data)) localStorage.removeItem(key);
+  }
+  for (const [key, value] of Object.entries(data)) if (isPersonal(key)) localStorage.setItem(key, value);
+  cache = undefined;
+  notify();
+  window.dispatchEvent(new Event('sr:applied'));
+}
+/** Removes everything this app stored on this device, including the sync link and chart cache. */
+export function wipeDevice() {
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const key = localStorage.key(i)!;
+    if (isPersonal(key) || key.startsWith('srsync:') || key.startsWith('srbars:')) localStorage.removeItem(key);
+  }
+  sessionStorage.clear();
+  cache = undefined;
+  notify();
+  window.dispatchEvent(new Event('sr:applied'));
+}
 const blank: Book = { v: 1, watchlist: [], holdings: [] };
 const SYMBOL = /^[A-Z0-9][A-Z0-9.^=-]{0,19}$/;
 export const isSymbol = (s: string) => SYMBOL.test(s);
@@ -86,6 +141,7 @@ export function updateBook(change: (book: Book) => Book) {
   localStorage.setItem(KEY, JSON.stringify(next));
   cache = next;
   notify();
+  touched(KEY);
 }
 export function addWatch(symbol: string, folder: string) {
   updateBook((b) => ({
@@ -110,12 +166,7 @@ export function removeHolding(symbol: string) {
 }
 
 export function exportBackup() {
-  const data: Record<string, string> = {};
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i)!;
-    if (BACKUP_PREFIXES.some((p) => key.startsWith(p))) data[key] = localStorage.getItem(key)!;
-  }
-  return JSON.stringify({ app: 'stock-report', exported: new Date().toISOString(), data });
+  return JSON.stringify({ app: 'stock-report', exported: new Date().toISOString(), data: personalData() });
 }
 /** Replaces this device's data with a backup file. Returns the number of restored entries. */
 export function importBackup(text: string) {
@@ -123,15 +174,10 @@ export function importBackup(text: string) {
   const data = parsed?.app === 'stock-report' ? parsed.data : null;
   if (!data || typeof data !== 'object') throw Error('Stock Report 백업 파일이 아닙니다.');
   const entries = Object.entries(data).filter(
-    ([key, value]) => BACKUP_PREFIXES.some((p) => key.startsWith(p)) && typeof value === 'string',
+    ([key, value]) => isPersonal(key) && typeof value === 'string',
   ) as [string, string][];
   for (const [, value] of entries) JSON.parse(value);
-  for (let i = localStorage.length - 1; i >= 0; i--) {
-    const key = localStorage.key(i)!;
-    if (BACKUP_PREFIXES.some((p) => key.startsWith(p))) localStorage.removeItem(key);
-  }
-  entries.forEach(([key, value]) => localStorage.setItem(key, value));
-  cache = undefined;
-  notify();
+  replacePersonal(Object.fromEntries(entries));
+  touched('*');
   return entries.length;
 }

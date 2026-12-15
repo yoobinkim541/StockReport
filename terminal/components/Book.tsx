@@ -325,7 +325,7 @@ function Watchlist() {
   );
 }
 
-function Backup() {
+export function Backup() {
   const [message, setMessage] = useState('');
   const file = useRef<HTMLInputElement>(null);
   return (
@@ -377,7 +377,10 @@ export default function Book({ screen }: { screen: string }) {
       <div className="desk-heading">
         <h1>{titles[screen]}</h1>
       </div>
-      <p>가입 없이 씁니다. 관심종목·보유 종목·차트 그림은 이 브라우저에만 저장되고 서버로 보내지 않습니다.</p>
+      <p>
+        관심종목·보유 종목·차트 그림은 이 브라우저에 저장됩니다. 로그인하면 이 브라우저에서 암호화한 사본만 서버에
+        올라가 다른 기기와 맞춰집니다. <a href={screenHref('account')}>계정·동기화</a>
+      </p>
       {positions.error && <p role="alert">{positions.error}</p>}
       {screen === 'watchlist' ? (
         <Watchlist />
@@ -389,10 +392,9 @@ export default function Book({ screen }: { screen: string }) {
           {screen === 'home' && (
             <p>
               <a href={screenHref('portfolio')}>보유 종목 관리</a> · <a href={screenHref('watchlist')}>관심종목</a> ·{' '}
-              <a href={screenHref('market')}>시장·캘린더</a>
+              <a href={screenHref('market')}>시장·캘린더</a> · <a href={screenHref('account')}>로그인·동기화·백업</a>
             </p>
           )}
-          <Backup />
         </>
       )}
     </section>

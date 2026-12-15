@@ -541,6 +541,23 @@ option {
 .desk-table .action-row {
   margin-top: 18px;
 }
+.sync-code {
+  font: 600 15px/1.4 ui-monospace, monospace;
+  letter-spacing: 0.5px;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.desk button.link {
+  color: var(--accent);
+  padding: 0;
+  background: none;
+}
+.action-row button.danger {
+  color: var(--up);
+}
 .action-row textarea {
   min-width: min(100%, 320px);
   flex: 1;

@@ -2,13 +2,15 @@
 
 import { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { Activity, Search, Menu, Moon, Sun, ArrowUpRight } from 'lucide-react';
+import { Activity, Search, Menu, Moon, Sun, ArrowUpRight, UserRound } from 'lucide-react';
 import { intervals, markStart } from './series';
 import { PUBLIC, brand, screenHref } from './mode';
+import { getLink, startSync, useSync } from './sync';
 
 const Chart = dynamic(() => import('./Chart'), { ssr: false });
 const Wiki = dynamic(() => import('./Wiki'), { ssr: false });
 const Desk = dynamic(() => import('./Desk'), { ssr: false });
+const Account = dynamic(() => import('./Account'), { ssr: false });
 const all: Record<string, string> = {
   home: PUBLIC ? '내 자산' : '홈',
   portfolio: '포트폴리오',
@@ -23,7 +25,10 @@ const all: Record<string, string> = {
   wiki: 'AI 위키',
 };
 const screens = PUBLIC
-  ? Object.fromEntries(Object.entries(all).filter(([key]) => key !== 'paper' && key !== 'agent'))
+  ? {
+      ...Object.fromEntries(Object.entries(all).filter(([key]) => key !== 'paper' && key !== 'agent')),
+      account: '계정·동기화',
+    }
   : all;
 
 type Location = { symbol: string; interval: string };
@@ -43,6 +48,8 @@ export default function Terminal({ screen }: { screen: string }) {
   const [search, setSearch] = useState('');
   const [matches, setMatches] = useState<[string, string][]>([]);
   const [error, setError] = useState('');
+  const sync = useSync();
+  useEffect(() => (PUBLIC ? startSync() : undefined), []);
   useEffect(() => {
     const pop = () => setWhere(getLocation());
     pop();
@@ -170,7 +177,20 @@ export default function Terminal({ screen }: { screen: string }) {
         >
           {light ? <Moon size={17} /> : <Sun size={17} />}
         </button>
-        {!PUBLIC && (
+        {PUBLIC ? (
+          <a
+            className="old-ui"
+            href={href('account')}
+            aria-current={screen === 'account' ? 'page' : undefined}
+            title={sync.state === 'error' ? sync.message : '계정·동기화'}
+          >
+            <UserRound size={15} />
+            {(() => {
+              const link = getLink();
+              return link?.mode === 'account' ? link.email.split('@')[0] : link ? '동기화' : '로그인';
+            })()}
+          </a>
+        ) : (
           <a className="old-ui" href={`/${screen === 'home' ? '' : screen}?legacy=1`} title="기존 화면 열기">
             기존 화면 <ArrowUpRight size={14} />
           </a>
@@ -193,6 +213,8 @@ export default function Terminal({ screen }: { screen: string }) {
           chart
         ) : screen === 'wiki' ? (
           <Wiki key={symbol} symbol={symbol} />
+        ) : screen === 'account' ? (
+          <Account />
         ) : screen === 'ticker' ? (
           <div className="analysis-scroll">
             <div className="ticker-chart">{chart}</div>

@@ -1,7 +1,9 @@
+import base64
+
 import pytest
 from starlette.testclient import TestClient
 
-from dashboard import data, views, web_public
+from dashboard import data, views, web_public, web_vault
 from dashboard.web_public import PublicGateway, RateLimit
 
 
@@ -16,6 +18,7 @@ def client(tmp_path, monkeypatch):
     for name in ("load_holdings", "load_kr_holdings", "load_watchlist", "holding_position", "trade_events"):
         monkeypatch.setattr(data, name, owner, raising=False)
     monkeypatch.setattr(views, "paper_summary", owner, raising=False)
+    monkeypatch.setenv("PUBLIC_APP_DB", str(tmp_path / "accounts.sqlite3"))
     web_public._QUOTES.clear()
     with TestClient(PublicGateway(root=tmp_path), base_url="http://127.0.0.1") as c:
         yield c
@@ -85,6 +88,53 @@ def test_wiki_hides_owner_surfaces(client, monkeypatch):
     assert graph["total"] == 1 and [n["id"] for n in graph["nodes"]] == ["m"]
     assert client.get("/api/v1/wiki?q=계좌").json()["matches"] == ["m"]
     assert client.get("/api/v1/wiki/p").status_code == 404
+
+
+PROOF = "a" * 43
+CIPHER = base64.b64encode(b"\0" * 40).decode()
+
+
+def test_account_vault_is_private_and_versioned(client):
+    signup = client.post("/api/v1/account/signup", json={"email": " Me@Example.com ", "proof": PROOF})
+    assert signup.json()["email"] == "me@example.com"
+    assert signup.headers["cache-control"] == "no-store"
+    assert client.post("/api/v1/account/signup", json={"email": "me@example.com", "proof": PROOF}).status_code == 409
+    assert client.post("/api/v1/account/login", json={"email": "me@example.com", "proof": "b" * 43}).status_code == 401
+    assert client.post("/api/v1/account/login", json={"email": "no@example.com", "proof": PROOF}).status_code == 401
+    me = {"authorization": "Bearer " + client.post(
+        "/api/v1/account/login", json={"email": "me@example.com", "proof": PROOF}
+    ).json()["session"]}
+    other = {"authorization": "Bearer " + client.post(
+        "/api/v1/account/signup", json={"email": "you@example.com", "proof": PROOF}
+    ).json()["session"]}
+
+    assert client.get("/api/v1/vault", headers=me).status_code == 404
+    assert client.put("/api/v1/vault", headers=me, json={"base": 0, "data": CIPHER}).json() == {"version": 1}
+    # A second device that has not pulled yet cannot overwrite the newer copy.
+    stale = client.put("/api/v1/vault", headers=me, json={"base": 0, "data": CIPHER})
+    assert stale.status_code == 409 and stale.json()["version"] == 1
+    assert client.get("/api/v1/vault", headers=me).json() == {"version": 1, "data": CIPHER}
+    assert client.get("/api/v1/vault", headers=other).status_code == 404
+    assert client.get("/api/v1/vault", headers={"authorization": "Bearer forged"}).status_code == 401
+
+    assert client.post("/api/v1/account/logout", headers=me).status_code == 200
+    assert client.get("/api/v1/vault", headers=me).status_code == 401
+    assert client.delete("/api/v1/account", headers=other).json() == {"deleted": True}
+    assert client.post("/api/v1/account/login", json={"email": "you@example.com", "proof": PROOF}).status_code == 401
+
+
+def test_code_vault_requires_its_token(client):
+    owner = {"x-sync-id": "c" * 64, "x-sync-token": PROOF}
+    thief = {"x-sync-id": "c" * 64, "x-sync-token": "z" * 43}
+    assert client.put("/api/v1/vault", headers=owner, json={"base": 0, "data": CIPHER}).json() == {"version": 1}
+    assert client.get("/api/v1/vault", headers=thief).status_code == 404
+    assert client.put("/api/v1/vault", headers=thief, json={"base": 1, "data": CIPHER}).status_code == 403
+    assert client.delete("/api/v1/vault", headers=thief).status_code == 403
+    assert client.get("/api/v1/vault", headers={"x-sync-id": "../x", "x-sync-token": PROOF}).status_code == 400
+    too_big = base64.b64encode(b"\0" * (web_vault.MAX_DATA + 1)).decode()
+    assert client.put("/api/v1/vault", headers=owner, json={"base": 1, "data": too_big}).status_code == 413
+    assert client.delete("/api/v1/vault", headers=owner).json() == {"deleted": True}
+    assert client.get("/api/v1/vault", headers=owner).status_code == 404
 
 
 def test_rate_limit_per_visitor(tmp_path):
