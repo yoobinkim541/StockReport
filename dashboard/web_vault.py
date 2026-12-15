@@ -43,7 +43,8 @@ _ready: set[str] = set()
 
 
 def _path() -> Path:
-    return Path(os.getenv("PUBLIC_APP_DB") or Path.home() / ".local/share/stock-report/public-app.sqlite3")
+    # Kept apart from the owner's ~/.local/share/stock-report data.
+    return Path(os.getenv("PUBLIC_APP_DB") or Path.home() / ".local/share/stock-report-public/accounts.sqlite3")
 
 
 @contextmanager
