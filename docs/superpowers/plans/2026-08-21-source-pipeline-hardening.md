@@ -239,7 +239,7 @@ Run: `.venv/bin/python scripts/check_crontab_drift.py --installed-file <(crontab
 
 - [x] **Step 5: Apply the checked-in crontab and verify**
 
-Run: `crontab deploy/crontab.stock-report`
+Run: `~/projects/tailscale-home-infrastructure/hermes/crontab/apply.sh` (직접 `crontab deploy/crontab.stock-report` 설치는 2026-12-15부터 금지·차단)
 
 Run: `.venv/bin/python scripts/check_crontab_drift.py`
 
