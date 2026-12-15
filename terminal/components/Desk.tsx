@@ -1,6 +1,8 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { RefreshCw, Send, Star, X } from 'lucide-react';
+import Book, { TickerBook } from './Book';
+import { PUBLIC, screenHref } from './mode';
 
 type Row = { symbol?: string; cells: (number | string | null)[] };
 type View = {
@@ -23,6 +25,10 @@ const names: Record<string, string> = {
 };
 const format = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 4 });
 export default function Desk({ screen, symbol }: { screen: string; symbol: string }) {
+  if (PUBLIC && ['home', 'portfolio', 'watchlist'].includes(screen)) return <Book screen={screen} />;
+  return <ServerDesk screen={screen} symbol={symbol} />;
+}
+function ServerDesk({ screen, symbol }: { screen: string; symbol: string }) {
   const [market, setMarket] = useState('kr'),
     [serial, setSerial] = useState(0);
   const [data, setData] = useState<View>();
@@ -38,7 +44,11 @@ export default function Desk({ screen, symbol }: { screen: string; symbol: strin
       .then(async (r) => {
         if (!r.ok)
           throw Error(
-            r.status === 401 ? '세션이 만료됐습니다. 새로고침해 주세요.' : '자료를 불러오지 못했습니다.',
+            r.status === 429
+              ? '요청이 많습니다. 잠시 후 새로고침해 주세요.'
+              : r.status === 401
+                ? '세션이 만료됐습니다. 새로고침해 주세요.'
+                : '자료를 불러오지 못했습니다.',
           );
         const result: View = await r.json();
         if (!ctrl.signal.aborted) setData(result);
@@ -89,8 +99,8 @@ export default function Desk({ screen, symbol }: { screen: string; symbol: strin
         </button>
         {screen === 'ticker' && (
           <>
-            <a href={'/web/chart?symbol=' + encodeURIComponent(symbol)}>차트 풀뷰</a>
-            <a href={'/web/wiki?symbol=' + encodeURIComponent(symbol)}>관련 위키</a>
+            <a href={screenHref('chart', { symbol })}>차트 풀뷰</a>
+            <a href={screenHref('wiki', { symbol })}>관련 위키</a>
           </>
         )}
         {screen === 'paper' &&
@@ -120,7 +130,7 @@ export default function Desk({ screen, symbol }: { screen: string; symbol: strin
             ['360750.KS', 'TIGER 미국S&P500'],
             ['133690.KS', 'TIGER 미국나스닥100'],
           ].map(([ticker, label]) => (
-            <a key={ticker} href={'/web/kr-etf?symbol=' + ticker}>
+            <a key={ticker} href={screenHref('kr-etf', { symbol: ticker })}>
               {label}
             </a>
           ))}
@@ -143,7 +153,7 @@ export default function Desk({ screen, symbol }: { screen: string; symbol: strin
           </button>
         </form>
       )}
-      {data && !data.canEdit && ['agent', 'research', 'watchlist'].includes(screen) && (
+      {!PUBLIC && data && !data.canEdit && ['agent', 'research', 'watchlist'].includes(screen) && (
         <p>
           읽기 전용 · 변경은 <a href={`/${screen}?legacy=1`}>기존 화면</a>에서 할 수 있습니다.
         </p>
@@ -186,6 +196,7 @@ export default function Desk({ screen, symbol }: { screen: string; symbol: strin
           ))}
         </div>
       )}
+      {PUBLIC && screen === 'ticker' && <TickerBook symbol={symbol} />}
       {data?.tables?.map((table) => (
         <section className="desk-table" key={table.title}>
           <h2>{table.title}</h2>
@@ -217,7 +228,7 @@ export default function Desk({ screen, symbol }: { screen: string; symbol: strin
                             }}
                           >
                             {row.symbol && i === 0 ? (
-                              <a href={'/web/ticker?symbol=' + encodeURIComponent(row.symbol)}>
+                              <a href={screenHref('ticker', { symbol: row.symbol })}>
                                 {text} <small>{row.symbol}</small>
                               </a>
                             ) : (

@@ -537,6 +537,10 @@ option {
 .etf-links {
   flex-wrap: wrap;
 }
+.desk > .action-row,
+.desk-table .action-row {
+  margin-top: 18px;
+}
 .action-row textarea {
   min-width: min(100%, 320px);
   flex: 1;

@@ -29,11 +29,100 @@ def _table(title, records, columns, symbol_key="ticker"):
     }
 
 
+def market_view():
+    from dashboard import views
+
+    return {
+        "tables": [
+            _table(
+                "주요 지수와 환율",
+                views.market_tape(),
+                {"label": "지수", "value": "현재값", "chg": "등락", "pct": "등락률 %"},
+            ),
+            _table("경제 일정", views.econ_events(), {"date_str": "일시", "title": "발표", "importance": "중요도"}),
+        ],
+        "stats": {},
+        "note": "",
+    }
+
+
+def kr_etf_view(symbol):
+    from dashboard import views
+
+    if not symbol or not symbol.endswith((".KS", ".KQ")):
+        symbol = "069500.KS"
+    fund = views.etf_overview(symbol)
+    if not (fund.get("is_etf") and fund.get("market_type") == "kr"):
+        return {"tables": [], "stats": {}, "note": "국내 ETF 데이터를 찾지 못했습니다. 다른 종목을 선택해 주세요."}
+    return {
+        "stats": {
+            k: _cell(v)
+            for k, v in {
+                "가격 ₩": fund.get("price"),
+                "순자산가치 ₩": fund.get("nav"),
+                "괴리율 %": fund.get("premium_pct"),
+            }.items()
+        },
+        "note": " · ".join(
+            str(x) for x in (fund.get("name"), symbol, fund.get("family"), fund.get("benchmark")) if x
+        ),
+        "tables": [
+            _table("주요 편입 종목", fund.get("top_holdings") or [], {"name": "종목", "pct": "비중 %"}, "symbol")
+        ],
+    }
+
+
+def ticker_market_view(symbol):
+    import ticker_names
+    from dashboard.web_chart import _series
+
+    series = _series(symbol, "1d")
+    stats = {}
+    if series:
+        values = series[2][-252:]
+        stats = {
+            "최근 252봉 최고": _cell(values[:, 1].max()),
+            "최근 252봉 최저": _cell(values[:, 2].min()),
+            "종가": _cell(values[-1, 3]),
+        }
+    return {"tables": [], "stats": stats, "note": ticker_names.label(symbol, allow_net=False)}
+
+
+def research_view():
+    from dashboard import views
+
+    result = views.screener_last() or {}
+    return {
+        "stats": {},
+        "note": "나스닥 100 · 정보용 순위 · " + (result.get("asof") or "저장된 분석이 없습니다."),
+        "tables": [
+            _table(
+                "종목 스크리너",
+                result.get("rows") or [],
+                {
+                    "rank": "순위",
+                    "name": "종목",
+                    "score": "점수",
+                    "price": "가격",
+                    "rsi_14": "RSI",
+                    "tech_rating": "기술등급",
+                    "reason": "판단 근거",
+                },
+            )
+        ],
+    }
+
+
 def desk(request: Request):
     from dashboard import data, views
 
     screen = request.path_params["screen"]
     symbol = _symbol(request.query_params)
+    if screen in ("market", "kr-etf", "research"):
+        view = (
+            kr_etf_view(symbol) if screen == "kr-etf" else market_view() if screen == "market" else research_view()
+        )
+        return JSONResponse({**view, "canEdit": screen in request.state.write_screens})
     tables, stats = [], {}
     note = ""
     if screen in ("home", "portfolio"):
@@ -74,17 +163,6 @@ def desk(request: Request):
                     {"label": "지수", "value": "현재값", "chg": "등락", "pct": "등락률 %"},
                 ),
             )
-    elif screen == "market":
-        tables.append(
-            _table(
-                "주요 지수와 환율",
-                views.market_tape(),
-                {"label": "지수", "value": "현재값", "chg": "등락", "pct": "등락률 %"},
-            )
-        )
-        tables.append(
-            _table("경제 일정", views.econ_events(), {"date_str": "일시", "title": "발표", "importance": "중요도"})
-        )
     elif screen == "watchlist":
         items = data.load_watchlist()
         prices = views.watchlist_quotes([item["ticker"] for item in items]) if items else {}
@@ -108,34 +186,10 @@ def desk(request: Request):
             )
         if not items:
             note = "등록한 관심종목이 없습니다."
-    elif screen == "kr-etf":
-        if not symbol or not symbol.endswith((".KS", ".KQ")):
-            symbol = "069500.KS"
-        fund = views.etf_overview(symbol)
-        if fund.get("is_etf") and fund.get("market_type") == "kr":
-            stats = {"가격 ₩": fund.get("price"), "순자산가치 ₩": fund.get("nav"), "괴리율 %": fund.get("premium_pct")}
-            note = " · ".join(
-                str(x) for x in (fund.get("name"), symbol, fund.get("family"), fund.get("benchmark")) if x
-            )
-            tables.append(
-                _table("주요 편입 종목", fund.get("top_holdings") or [], {"name": "종목", "pct": "비중 %"}, "symbol")
-            )
-        else:
-            note = "국내 ETF 데이터를 찾지 못했습니다. 다른 종목을 선택해 주세요."
     elif screen == "ticker" and symbol:
-        import ticker_names
-        from dashboard.web_chart import _series
-
         item = data.holding_position(symbol) or {}
-        series = _series(symbol, "1d")
-        note = ticker_names.label(symbol, allow_net=False)
-        if series:
-            values = series[2][-252:]
-            stats = {
-                "최근 252봉 최고": values[:, 1].max(),
-                "최근 252봉 최저": values[:, 2].min(),
-                "종가": values[-1, 3],
-            }
+        view = ticker_market_view(symbol)
+        note, stats = view["note"], view["stats"]
         if item:
             stats.update({"보유 수량": item.get("shares"), "평가액": item.get("value"), "수익률 %": item.get("ret")})
         tables.append(
@@ -189,24 +243,6 @@ def desk(request: Request):
                     "status": "상태",
                 },
                 "code",
-            )
-        )
-    elif screen == "research":
-        result = views.screener_last() or {}
-        note = "나스닥 100 · 정보용 순위 · " + (result.get("asof") or "저장된 분석이 없습니다.")
-        tables.append(
-            _table(
-                "종목 스크리너",
-                result.get("rows") or [],
-                {
-                    "rank": "순위",
-                    "name": "종목",
-                    "score": "점수",
-                    "price": "가격",
-                    "rsi_14": "RSI",
-                    "tech_rating": "기술등급",
-                    "reason": "판단 근거",
-                },
             )
         )
     elif screen == "agent":

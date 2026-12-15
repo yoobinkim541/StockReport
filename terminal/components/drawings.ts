@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { PUBLIC } from './mode';
 
 export type Shape = {
   name?: string;
@@ -57,9 +58,25 @@ export function useDrawings(symbol: string, scope: string) {
   const undo = useRef<Drawing[]>([]),
     redo = useRef<Drawing[]>([]);
   const [hidden, setHidden] = useState(() => sessionStorage.getItem('terminal:hide:' + url) === '1');
+  const deviceKey = `tndraw:${symbol}:${scope}`;
   useEffect(() => {
     const ctrl = new AbortController();
     async function load() {
+      if (PUBLIC) {
+        let stored: Drawing | null = null;
+        try {
+          stored = JSON.parse(localStorage.getItem(deviceKey) || 'null');
+        } catch {}
+        setDoc(
+          stored?.v === 1 && Array.isArray(stored.shapes) && Array.isArray(stored.anns)
+            ? { ...empty, shapes: stored.shapes, anns: stored.anns, vwaps: stored.vwaps ?? [] }
+            : empty,
+        );
+        setEditable(true);
+        setConflict(false);
+        setStatus('이 기기에 저장');
+        return;
+      }
       try {
         const resp = await fetch(url, { signal: ctrl.signal });
         if (!resp.ok) throw Error();
@@ -104,9 +121,20 @@ export function useDrawings(symbol: string, scope: string) {
     }
     void load();
     return () => ctrl.abort();
-  }, [url, revision, draftKey, symbol, scope]);
+  }, [url, revision, draftKey, symbol, scope, deviceKey]);
 
   async function save(next: Drawing) {
+    if (PUBLIC) {
+      try {
+        if (next.shapes.length || next.anns.length || next.vwaps.length)
+          localStorage.setItem(deviceKey, JSON.stringify(next));
+        else localStorage.removeItem(deviceKey);
+        setStatus('이 기기에 저장됨');
+      } catch {
+        setStatus('브라우저 저장 공간 부족 · 이 탭에서만 유지');
+      }
+      return;
+    }
     sessionStorage.setItem(draftKey, JSON.stringify(next));
     pending.current = next;
     if (saving.current) return;

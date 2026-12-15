@@ -27,6 +27,7 @@ import Canvas, { Mini, formatPrice, type Options } from './Canvas';
 import { type Plot, type Tool, geometry } from './Overlay';
 import { empty, group, sizes, type Shape, type Drawing, useDrawings } from './drawings';
 import { intervals, measured, useSeries, type Series } from './series';
+import { PUBLIC } from './mode';
 
 type Props = { symbol: string; interval: string; change: (interval: string) => void; light: boolean };
 const tools: [Tool, string, typeof Minus][] = [
@@ -77,7 +78,8 @@ function Workspace({ symbol, interval, change, light }: Props) {
           if (!ctrl.signal.aborted) setQuote(undefined);
         }
       }
-      if (!ctrl.signal.aborted) timer = window.setTimeout(tick, 8000);
+      // Public quotes come from a shared 30 s server cache; faster polling only adds load.
+      if (!ctrl.signal.aborted) timer = window.setTimeout(tick, PUBLIC ? 20000 : 8000);
     }
     void tick();
     return () => {

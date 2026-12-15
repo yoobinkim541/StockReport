@@ -3,12 +3,19 @@
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+# The public terminal shows market knowledge only, never pages about the owner's accounts.
+_PUBLIC_SURFACES = {"market", "wiki"}
+
+
+def _visible(request, row):
+    return not getattr(request.state, "public", False) or row.get("surface") in _PUBLIC_SURFACES
+
 
 def graph(request):
     from agent_console import wiki
 
     query = request.query_params.get("q", "")[:120]
-    pages = wiki.list_pages(limit=10000, include_archived=False, shared=True)
+    pages = [row for row in wiki.list_pages(limit=10000, include_archived=False, shared=True) if _visible(request, row)]
     by_id = {row["id"]: row for row in pages}
     if request.query_params.get("mode") == "ontology":
         from agent_console import wiki_ontology
@@ -46,7 +53,11 @@ def graph(request):
             if len(nodes) >= 48:
                 break
         return JSONResponse({"nodes": list(nodes.values()), "total": len(entities), "matches": list(nodes)})
-    roots = wiki.list_pages(query=query, limit=40, include_archived=False) if query else pages[:60]
+    roots = (
+        [row for row in wiki.list_pages(query=query, limit=40, include_archived=False) if _visible(request, row)]
+        if query
+        else pages[:60]
+    )
     focus = request.query_params.get("focus")
     if focus in by_id:
         roots = [by_id[focus], *roots]
@@ -75,7 +86,7 @@ def article(request):
 
     key = request.path_params["key"]
     page = wiki.get_page(key)
-    if not page or page.get("status") == "archived":
+    if not page or page.get("status") == "archived" or not _visible(request, page):
         return JSONResponse({"error": "문서가 없습니다."}, 404)
     return JSONResponse(
         {

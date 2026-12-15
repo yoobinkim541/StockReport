@@ -1,0 +1,21 @@
+[Unit]
+Description=Stock report public app (market data only, visitor data stays in browsers)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/stock-report
+# Deliberately no EnvironmentFile: the owner's broker keys never enter this process,
+# and REALTIME_ENABLED=false keeps broker quote paths off even if a module loads .env.
+Environment=REALTIME_ENABLED=false
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/projects/stock-report/.venv/bin/uvicorn dashboard.web_public:app --host 127.0.0.1 --port 8790 --workers 1 --no-server-header --log-level warning
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+Nice=5
+
+[Install]
+WantedBy=default.target

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { GripHorizontal, X, Maximize2, RefreshCw, ZoomIn, ZoomOut } from 'lucide-react';
 import { measured } from './series';
+import { screenHref } from './mode';
 
 type Node = {
   id: string;
@@ -311,7 +312,7 @@ export default function Wiki({ symbol }: { symbol: string }) {
           <div className="wiki-evidence">
             <strong>{focused.title}</strong>
             {focused.ticker && (
-              <a href={'/web/ticker?symbol=' + encodeURIComponent(focused.ticker)}>종목 분석</a>
+              <a href={screenHref('ticker', { symbol: focused.ticker })}>종목 분석</a>
             )}
             <p>{focused.summary || focused.facts?.slice(0, 3).join(' · ')}</p>
             {focused.sources?.map((s) => (

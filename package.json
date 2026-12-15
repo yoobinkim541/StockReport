@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build --webpack",
     "build:terminal": "next build terminal --webpack",
+    "build:public-app": "TERMINAL_MODE=public next build terminal --webpack",
     "start": "next start",
     "typecheck": "tsc --noEmit"
   },

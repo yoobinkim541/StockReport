@@ -4,12 +4,13 @@ import { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { Activity, Search, Menu, Moon, Sun, ArrowUpRight } from 'lucide-react';
 import { intervals, markStart } from './series';
+import { PUBLIC, brand, screenHref } from './mode';
 
 const Chart = dynamic(() => import('./Chart'), { ssr: false });
 const Wiki = dynamic(() => import('./Wiki'), { ssr: false });
 const Desk = dynamic(() => import('./Desk'), { ssr: false });
-const screens: Record<string, string> = {
-  home: '홈',
+const all: Record<string, string> = {
+  home: PUBLIC ? '내 자산' : '홈',
   portfolio: '포트폴리오',
   watchlist: '관심종목',
   ticker: '종목 분석',
@@ -21,6 +22,9 @@ const screens: Record<string, string> = {
   agent: 'AI 콘솔',
   wiki: 'AI 위키',
 };
+const screens = PUBLIC
+  ? Object.fromEntries(Object.entries(all).filter(([key]) => key !== 'paper' && key !== 'agent'))
+  : all;
 
 type Location = { symbol: string; interval: string };
 function getLocation(): Location {
@@ -63,7 +67,8 @@ export default function Terminal({ screen }: { screen: string }) {
           if (!list.length) setError('종목을 찾지 못했습니다.');
         }
       } catch {
-        if (!ctrl.signal.aborted) setError('검색 실패 · 새로고침 후 로그인하세요.');
+        if (!ctrl.signal.aborted)
+          setError(PUBLIC ? '검색 실패 · 잠시 후 다시 시도하세요.' : '검색 실패 · 새로고침 후 로그인하세요.');
       }
     }, 100);
     return () => {
@@ -71,9 +76,9 @@ export default function Terminal({ screen }: { screen: string }) {
       clearTimeout(timer);
     };
   }, [search]);
-  if (!where) return <div className="boot">퀀트 터미널</div>;
+  if (!where) return <div className="boot">{brand}</div>;
   const { symbol, interval } = where;
-  const href = (key: string, next = where) => `/web/${key}?${new URLSearchParams(next)}`;
+  const href = (key: string, next = where) => screenHref(key, next);
   function navigate(next: Location) {
     setSearch('');
     setMenu(false);
@@ -114,7 +119,7 @@ export default function Terminal({ screen }: { screen: string }) {
           <b>{screens[screen]}</b>
         </button>
         <a className="wordmark" href={href('home')}>
-          <Activity size={20} /> 퀀트 터미널
+          <Activity size={20} /> {brand}
         </a>
         <nav>
           {['watchlist', 'ticker', 'chart', 'wiki'].map((key) => (
@@ -165,9 +170,11 @@ export default function Terminal({ screen }: { screen: string }) {
         >
           {light ? <Moon size={17} /> : <Sun size={17} />}
         </button>
-        <a className="old-ui" href={`/${screen === 'home' ? '' : screen}?legacy=1`} title="기존 화면 열기">
-          기존 화면 <ArrowUpRight size={14} />
-        </a>
+        {!PUBLIC && (
+          <a className="old-ui" href={`/${screen === 'home' ? '' : screen}?legacy=1`} title="기존 화면 열기">
+            기존 화면 <ArrowUpRight size={14} />
+          </a>
+        )}
         {menu && (
           <>
             <button className="veil" aria-label="메뉴 닫기" onClick={() => setMenu(false)} />

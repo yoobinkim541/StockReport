@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { PUBLIC } from './mode';
 
 export const intervals: Record<string, string> = {
   '5m': '5분',
@@ -19,6 +20,8 @@ export type Series = {
   adjustment: string;
   freshness: string;
   revalidated?: boolean;
+  // Restored from this device: shown at once, then brought up to date with `since`.
+  device?: boolean;
   bars: Bar[];
   before: number | null;
   reset: boolean;
@@ -31,6 +34,7 @@ export function markStart() {
 export function measured(name: string, since: number) {
   const ms = performance.now() - since;
   performance.measure('terminal:' + name, { start: since, duration: ms });
+  if (PUBLIC) return;
   fetch('/api/v1/metrics', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -40,6 +44,39 @@ export function measured(name: string, since: number) {
 export function ready() {
   measured(start ? 'change' : 'ready', start);
   start = 0;
+}
+
+// Recent windows live on the device so a revisit draws immediately and asks only for new bars.
+const CACHE = 'srbars:',
+  CACHE_INDEX = 'srbars:index',
+  CACHE_BARS = 1250,
+  CACHE_SERIES = 24;
+function restore(key: string): Series | undefined {
+  try {
+    const s: Series | null = JSON.parse(localStorage.getItem(CACHE + key) || 'null');
+    return s?.bars?.length ? { ...s, device: true, revalidated: false } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function remember(key: string, s: Series) {
+  const cut = Math.max(0, s.bars.length - CACHE_BARS);
+  const value = JSON.stringify({
+    ...s,
+    device: undefined,
+    revalidated: undefined,
+    bars: s.bars.slice(cut),
+    before: cut ? s.bars[cut][0] : s.before,
+  });
+  try {
+    let index: string[] = JSON.parse(localStorage.getItem(CACHE_INDEX) || '[]');
+    index = [...index.filter((k) => k !== key), key];
+    while (index.length > CACHE_SERIES) localStorage.removeItem(CACHE + index.shift());
+    localStorage.setItem(CACHE_INDEX, JSON.stringify(index));
+    localStorage.setItem(CACHE + key, value);
+  } catch {
+    // Full quota: the chart still works from the network.
+  }
 }
 
 class ProviderDelay extends Error {}
@@ -54,7 +91,10 @@ class Feed {
   constructor(
     readonly key: string,
     readonly intraday: boolean,
-  ) {}
+  ) {
+    const seed = restore(key);
+    if (seed) this.snapshot = { series: seed };
+  }
   read = () => this.snapshot;
   publish(change: Snapshot) {
     this.snapshot = { ...this.snapshot, ...change };
@@ -95,7 +135,9 @@ class Feed {
     if (r.status === 503) throw new ProviderDelay('시세 공급자 지연');
     if (!r.ok)
       throw Error(
-        r.status === 401
+        r.status === 429
+          ? '요청이 많습니다 · 잠시 후 자동 재시도'
+          : r.status === 401
           ? '세션 만료 · 새로고침 후 로그인하세요.'
           : r.status === 404
             ? '이 주기의 봉 데이터가 없습니다.'
@@ -111,18 +153,14 @@ class Feed {
       // Try the bounded provider window before opening that archive.
       let fresh = !!old || this.intraday;
       let next: Series;
+      const since = old ? `&since=${old.asOf}&basis=${encodeURIComponent(old.adjustment)}` : '';
       try {
-        next = await this.request(
-          old
-            ? `&refresh=1&since=${old.asOf}&basis=${encodeURIComponent(old.adjustment)}`
-            : fresh
-              ? '&refresh=1'
-              : '',
-        );
+        next = await this.request(fresh ? '&refresh=1' + since : '');
       } catch (e) {
-        if (old || !fresh || generation !== this.generation || !(e instanceof ProviderDelay)) throw e;
+        const cold = !old || old.device;
+        if (!cold || !fresh || generation !== this.generation || !(e instanceof ProviderDelay)) throw e;
         fresh = false;
-        next = await this.request('');
+        next = await this.request(since);
       }
       next.revalidated = fresh;
       if (generation !== this.generation) return;
@@ -136,6 +174,7 @@ class Feed {
             : current.bars.slice(0, -1).concat(next.bars);
       }
       this.publish({ series: next, loading: false, error: undefined });
+      remember(this.key, next);
     } catch (e) {
       if (generation === this.generation)
         this.publish({ loading: false, error: e instanceof Error ? e.message : '시세 오류' });
