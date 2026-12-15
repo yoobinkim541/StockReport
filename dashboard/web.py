@@ -80,7 +80,7 @@ def _page(request: Request):
 
 @lru_cache(maxsize=2)
 def _routes(root: Path):
-    from dashboard import web_chart, web_desk, web_wiki
+    from dashboard import web_analysis, web_chart, web_desk, web_market, web_wiki
 
     return Router(
         routes=[
@@ -88,6 +88,8 @@ def _routes(root: Path):
             Mount("/web/_next/static", StaticFiles(directory=root / "_next/static", check_dir=False)),
             *web_chart.routes,
             *web_desk.routes,
+            *web_market.routes,
+            *web_analysis.routes,
             *web_wiki.routes,
         ]
     )

@@ -881,6 +881,7 @@ def heatmap_status(kind: str = "S&P 500") -> dict:
         "S&P 500": (_HEATMAP_SNAP, _MIN_SP500_HEATMAP_ROWS),
         "코스피 200": (_KR200_SNAP, 1),
         "러셀 2000": (_RUSSELL_SNAP, 1),
+        "나스닥 100": (_NASDAQ100_SNAP, 1),
     }
     path, minimum = specs.get(kind, specs["S&P 500"])
     snap = _read_heatmap_snapshot(path, min_rows=minimum)
@@ -1991,6 +1992,7 @@ def _prepare_chart_bundle(ticker: str, requested: str, session_policy: str, hist
 
 _KR200_SNAP = os.path.expanduser("~/reports/ml-cache/kr200_heatmap.json")
 _RUSSELL_SNAP = os.path.expanduser("~/reports/ml-cache/russell2000_heatmap.json")
+_NASDAQ100_SNAP = os.path.expanduser("~/reports/ml-cache/nasdaq100_heatmap.json")
 
 _NASDAQ_SECTOR_KR = {
     "Technology": "기술", "Telecommunications": "커뮤니케이션", "Health Care": "헬스케어",
@@ -2066,16 +2068,88 @@ def russell2000_heatmap(allow_live: bool = True) -> list[dict]:
     return _snap_or(_russell2000_live, _RUSSELL_SNAP, allow_live=allow_live)
 
 
+_NASDAQ_HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)", "Accept": "application/json"}
+
+
+def _nasdaq_screener_rows() -> list[dict]:
+    """NASDAQ 스크리너 전 종목 raw rows. 실패 시 예외 전파."""
+    import requests
+    r = requests.get("https://api.nasdaq.com/api/screener/stocks",
+                     params={"tableonly": "true", "limit": "0", "download": "true"},
+                     headers=_NASDAQ_HEADERS, timeout=45)
+    r.raise_for_status()
+    return (r.json().get("data") or {}).get("rows") or []
+
+
+def nasdaq100_heatmap(allow_live: bool = True) -> list[dict]:
+    """나스닥100 시장 맵 rows — 크론 스냅샷 우선 → 라이브(NASDAQ 공개 API 1~2콜)."""
+    return _snap_or(_nasdaq100_live, _NASDAQ100_SNAP, allow_live=allow_live)
+
+
+def _parse_nasdaq100(raw: list[dict], screener_sector: dict[str, str] | None = None) -> list[dict]:
+    """list-type/nasdaq100 rows → 시장 맵 rows (순수). 섹터: S&P500 메타 → 스크리너 → 기타."""
+    try:
+        import sp500_meta
+        sec_map = getattr(sp500_meta, "SECTOR", {})
+        ind_map = getattr(sp500_meta, "INDUSTRY", {})
+        kr_map = getattr(sp500_meta, "SECTOR_KR", {})
+    except Exception:
+        sec_map, ind_map, kr_map = {}, {}, {}
+    screener_sector = screener_sector or {}
+    out = []
+    for it in raw:
+        sym = (it.get("symbol") or "").strip()
+        try:
+            cap = float(str(it.get("marketCap") or "").replace(",", "") or 0)
+            raw_pct = str(it.get("percentageChange") or "").strip()
+            p = 0.0 if raw_pct.upper() == "UNCH" else float(
+                raw_pct.replace("%", "").replace("+", "").replace(",", "") or "nan")
+        except ValueError:
+            continue
+        if not sym or cap <= 0 or p != p:
+            continue
+        yf_sector = sec_map.get(sym)
+        sector = (kr_map.get(yf_sector or "")
+                  or _NASDAQ_SECTOR_KR.get(screener_sector.get(sym, "") or it.get("sector") or "")
+                  or "기타")
+        name = (it.get("companyName") or "").strip()
+        for suffix in (" Common Stock", " Class A", " Class B", " Class C", " Ordinary Shares"):
+            name = name.replace(suffix, "")
+        out.append({"ticker": sym, "name": name[:40] or sym, "sector_kr": sector,
+                    "sub": tech_subsector(yf_sector, ind_map.get(sym)),
+                    "market_cap": cap, "pct": round(p, 2)})
+    return out
+
+
+def _nasdaq100_live() -> list[dict]:
+    """NASDAQ 공개 API 나스닥100 구성종목(시총·등락%) + 스크리너 섹터(S&P500 밖 종목만). graceful []."""
+    try:
+        import requests
+        r = requests.get("https://api.nasdaq.com/api/quote/list-type/nasdaq100",
+                         headers=_NASDAQ_HEADERS, timeout=30)
+        r.raise_for_status()
+        raw = (((r.json().get("data") or {}).get("data") or {}).get("rows")) or []
+    except Exception:
+        return []
+    try:
+        import sp500_meta
+        known = getattr(sp500_meta, "SECTOR", {})
+    except Exception:
+        known = {}
+    screener: dict[str, str] = {}
+    if any((it.get("symbol") or "").strip() not in known for it in raw):
+        try:
+            screener = {(x.get("symbol") or "").strip(): (x.get("sector") or "").strip()
+                        for x in _nasdaq_screener_rows()}
+        except Exception:
+            pass
+    return _parse_nasdaq100(raw, screener)
+
+
 def _russell2000_live() -> list[dict]:
     """NASDAQ 스크리너(전 종목 시총·섹터·당일%) → 시총 1001~3000위. graceful []."""
     try:
-        import requests
-        r = requests.get("https://api.nasdaq.com/api/screener/stocks",
-                         params={"tableonly": "true", "limit": "0", "download": "true"},
-                         headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)",
-                                  "Accept": "application/json"}, timeout=45)
-        r.raise_for_status()
-        raw = (r.json().get("data") or {}).get("rows") or []
+        raw = _nasdaq_screener_rows()
     except Exception:
         return []
     stocks = []

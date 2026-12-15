@@ -11,8 +11,11 @@ const Chart = dynamic(() => import('./Chart'), { ssr: false });
 const Wiki = dynamic(() => import('./Wiki'), { ssr: false });
 const Desk = dynamic(() => import('./Desk'), { ssr: false });
 const Account = dynamic(() => import('./Account'), { ssr: false });
+const MarketBoard = dynamic(() => import('./Market'), { ssr: false });
+const Heatmap = dynamic(() => import('./Market').then((m) => m.Heatmap), { ssr: false });
+const Analysis = dynamic(() => import('./Analysis'), { ssr: false });
 const all: Record<string, string> = {
-  home: PUBLIC ? '내 자산' : '홈',
+  home: '홈',
   portfolio: '포트폴리오',
   watchlist: '관심종목',
   ticker: '종목 분석',
@@ -218,6 +221,13 @@ export default function Terminal({ screen }: { screen: string }) {
         ) : screen === 'ticker' ? (
           <div className="analysis-scroll">
             <div className="ticker-chart">{chart}</div>
+            <Analysis key={symbol} symbol={symbol} />
+            <Desk key={symbol} {...{ screen, symbol }} />
+          </div>
+        ) : screen === 'home' || screen === 'market' ? (
+          <div className="analysis-scroll">
+            {screen === 'home' && <MarketBoard />}
+            <Heatmap />
             <Desk key={symbol} {...{ screen, symbol }} />
           </div>
         ) : (

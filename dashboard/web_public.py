@@ -24,7 +24,7 @@ from starlette.routing import Mount, Route, Router
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
-from dashboard import web_chart, web_desk, web_vault, web_wiki
+from dashboard import web_analysis, web_chart, web_desk, web_market, web_vault, web_wiki
 
 ROOT = Path(__file__).resolve().parents[1]
 SCREENS = ("home", "portfolio", "watchlist", "ticker", "chart", "kr-etf", "market", "research", "wiki", "account")
@@ -152,6 +152,8 @@ def _routes(root: Path):
             Route("/api/v1/quote", _bounded(quote)),
             Route("/api/v1/quotes", _bounded(quotes)),
             Route("/api/v1/desk/{screen}", _bounded(desk)),
+            *(Route(r.path, _bounded(r.endpoint)) for r in web_market.routes),
+            *(Route(r.path, _bounded(r.endpoint)) for r in web_analysis.routes),
             Route("/api/v1/wiki", _bounded(web_wiki.graph)),
             Route("/api/v1/wiki/{key}", _bounded(web_wiki.article)),
             *web_vault.routes,
@@ -166,6 +168,8 @@ _MAX_AGE = (
     ("/_next/static/", "public, max-age=31536000, immutable"),
     ("/api/v1/search", "public, max-age=86400"),
     ("/api/v1/wiki", "public, max-age=300"),
+    ("/api/v1/market/", "public, max-age=120"),
+    ("/api/v1/analysis/", "public, max-age=300"),
     ("/api/v1/desk/", "public, max-age=120"),
     ("/api/v1/quote", "public, max-age=15"),
     ("/api/v1/bars", "public, max-age=15"),

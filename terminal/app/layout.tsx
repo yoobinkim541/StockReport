@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from 'next';
 import { PUBLIC, brand } from '../components/mode';
 import './terminal.css';
+import './market.css';
+import './analysis.css';
 
 export const metadata: Metadata = PUBLIC
   ? {

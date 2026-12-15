@@ -79,7 +79,9 @@ def test_quotes_validate_batch_and_cache(client, monkeypatch):
 
 def test_wiki_hides_owner_surfaces(client, monkeypatch):
     from agent_console import wiki
+    from dashboard import web_wiki
 
+    web_wiki.cache_clear()
     pages = [
         {"id": "m", "key": "m", "title": "시장", "surface": "market", "links": []},
         {"id": "p", "key": "p", "title": "내 계좌", "surface": "portfolio", "links": []},
