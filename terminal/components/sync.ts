@@ -5,7 +5,7 @@ import { clearDirty, dirtyKeys, personalData, replacePersonal } from './local';
 // the device: it comes from the sync code, or from the password for accounts.
 export type Link =
   | { mode: 'code'; code: string }
-  | { mode: 'account'; email: string; session: string; key: string };
+  | { mode: 'account'; email: string; session: string; key: string; terminal?: string };
 export type Status = { state: 'off' | 'busy' | 'ok' | 'error'; message: string; at?: number };
 
 const LINK = 'srsync:link',
@@ -227,7 +227,8 @@ export async function signIn(email: string, password: string, create: boolean) {
 // visitor keeps, so the server cannot read Google accounts' data either.
 const GOOGLE = 'srsync:google';
 const random = () => b64url(crypto.getRandomValues(new Uint8Array(24)).buffer);
-export type GoogleSession = { session: string; email: string; id: string; fresh: boolean };
+/** `terminal` is the owner's private terminal address, sent only for the owner's Google accounts. */
+export type GoogleSession = { session: string; email: string; id: string; fresh: boolean; terminal?: string };
 
 /** Sends the visitor to Google; Google returns to /account with an ID token in the fragment. */
 export async function googleStart() {
@@ -271,7 +272,7 @@ export async function googleUnlock(google: GoogleSession, password: string) {
       throw Error('데이터 비밀번호가 맞지 않습니다.');
     });
   }
-  await connect({ mode: 'account', email: google.email, session: google.session, key });
+  await connect({ mode: 'account', email: google.email, session: google.session, key, terminal: google.terminal });
 }
 
 /** Stops syncing this device. The server copy stays unless `erase` removes it. */

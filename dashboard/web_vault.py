@@ -162,7 +162,14 @@ def _google(token: str, nonce: str, client: str):
         account = row[0] if row else secrets.token_hex(16)
         if not row:
             conn.execute("INSERT INTO accounts VALUES (?, ?, ?, ?, ?)", (account, key, b"", b"", time.time()))
-        return JSONResponse({"session": _new_session(conn, account), "email": claims.get("email", ""), "id": key})
+        result = {"session": _new_session(conn, account), "email": claims.get("email", ""), "id": key}
+    # The owner's own data never enters this app; their Google accounts only get the address of
+    # the private terminal, which Cloudflare Access and the dashboard password still guard.
+    owners = {e.strip().lower() for e in os.getenv("PUBLIC_APP_OWNER_EMAILS", "").split(",") if e.strip()}
+    terminal = os.getenv("PUBLIC_APP_OWNER_TERMINAL", "")
+    if terminal and str(claims.get("email", "")).lower() in owners:
+        result["terminal"] = terminal
+    return JSONResponse(result)
 
 
 def _account(request: Request, conn: sqlite3.Connection) -> str | None:

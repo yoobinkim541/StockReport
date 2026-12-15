@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { Copy, KeyRound, LogOut, RefreshCw, Trash2, UserPlus } from 'lucide-react';
+import { ArrowUpRight, Copy, KeyRound, LogOut, RefreshCw, Trash2, UserPlus } from 'lucide-react';
 import { Backup } from './Book';
 import { wipeDevice } from './local';
 import {
@@ -42,6 +42,7 @@ function Linked() {
   return (
     <section className="desk-table">
       <h2>{link.mode === 'account' ? `로그인: ${link.email}` : '동기화 코드로 연결됨'}</h2>
+      {link.mode === 'account' && link.terminal && <OwnerTerminal url={link.terminal} />}
       <p role="status">
         {status.message || '대기 중'}
         {status.at ? ` · ${new Date(status.at).toLocaleTimeString('ko-KR')}` : ''}
@@ -80,12 +81,30 @@ function Linked() {
   );
 }
 
+/** The owner's portfolio lives only in the private terminal; this app links to it. */
+function OwnerTerminal({ url }: { url: string }) {
+  return (
+    <div className="owner-terminal">
+      <p>소유자 계정입니다. 실제 보유·거래·잔고는 이 공개 앱에 올리지 않고 비공개 터미널에서만 보여 줍니다.</p>
+      <div className="action-row">
+        <a className="button-link" href={`${url}/web/home`}>
+          내 터미널 열기 <ArrowUpRight size={15} />
+        </a>
+        <a className="button-link" href={`${url}/`}>
+          기존 화면 열기 <ArrowUpRight size={15} />
+        </a>
+      </div>
+    </div>
+  );
+}
+
 function GoogleUnlock({ google, done }: { google: GoogleSession; done: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   return (
     <section className="desk-table">
       <h2>Google 계정: {google.email}</h2>
+      {google.terminal && <OwnerTerminal url={google.terminal} />}
       <p>
         {google.fresh
           ? '데이터 비밀번호를 정하세요. 관심종목·보유 종목·차트 그림은 이 비밀번호로 이 브라우저에서 암호화된 뒤 서버에 올라가므로, Google도 이 서버도 읽지 못합니다. 다른 기기에서 처음 로그인할 때 한 번 입력합니다.'

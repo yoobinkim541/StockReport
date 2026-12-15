@@ -158,6 +158,27 @@ def test_google_sign_in_checks_the_token(client, monkeypatch):
     assert client.post("/api/v1/account/login", json={"email": "google:1234567890", "proof": PROOF}).status_code == 400
 
 
+def test_only_owner_google_accounts_learn_the_private_terminal(client, monkeypatch):
+    nonce = "n" * 32
+    claims = {
+        "aud": web_vault.GOOGLE_CLIENT_ID, "iss": "https://accounts.google.com", "email_verified": "true",
+        "nonce": nonce, "exp": "9999999999",
+    }
+    issued = {
+        "owner": {**claims, "sub": "1", "email": "Owner@Example.com"},
+        "visitor": {**claims, "sub": "2", "email": "visitor@example.com"},
+    }
+    monkeypatch.setattr(web_vault, "_tokeninfo", lambda token: issued.get(token, {}))
+    monkeypatch.setenv("PUBLIC_APP_OWNER_EMAILS", "owner@example.com, other@example.com")
+    monkeypatch.setenv("PUBLIC_APP_OWNER_TERMINAL", "https://private.example")
+
+    def sign_in(token):
+        return client.post("/api/v1/account/google", json={"credential": token, "nonce": nonce}).json()
+
+    assert sign_in("owner")["terminal"] == "https://private.example"
+    assert "terminal" not in sign_in("visitor")
+
+
 def test_code_vault_requires_its_token(client):
     owner = {"x-sync-id": "c" * 64, "x-sync-token": PROOF}
     thief = {"x-sync-id": "c" * 64, "x-sync-token": "z" * 43}

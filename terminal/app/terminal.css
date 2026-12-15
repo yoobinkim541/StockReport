@@ -565,10 +565,25 @@ option {
   resize: vertical;
 }
 .action-row button,
+.action-row a.button-link,
 .desk-heading button:not([title]) {
   padding: 10px 16px;
   color: var(--accent);
   background: var(--active);
+}
+.action-row a.button-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.owner-terminal {
+  margin: 14px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.owner-terminal .action-row {
+  margin-top: 10px;
 }
 .conversation {
   border-bottom: 1px solid var(--line);
