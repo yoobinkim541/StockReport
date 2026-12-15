@@ -166,7 +166,7 @@ World Memory UI(대시보드 "시장 기억" 탭)는 검색(제목·본문·티�
 6. **매일** — `raw_archive_cleanup.py`(20:45 UTC, TTL 청소)
 7. **트리거 기반(스케줄 없음)** — `auto_curate_from_chat()`(채팅마다), `ingest_recent_memory`(버튼/API 수동 호출)
 
-전체 크론 단일 진실원은 `deploy/crontab.stock-report`(적용은 `crontab deploy/crontab.stock-report`) — 이 문서의 빈도는 그 파일에서 파생된 것이니, 크론탭이 바뀌면 이 표도 같이 바뀌어야 한다.
+전체 크론 단일 진실원은 `deploy/crontab.stock-report`(적용은 서버에서 `~/projects/tailscale-home-infrastructure/hermes/crontab/apply.sh` — 이 파일을 직접 `crontab`에 넣으면 다른 프로젝트 작업이 지워지므로 직접 설치는 막혀 있다) — 이 문서의 빈도는 그 파일에서 파생된 것이니, 크론탭이 바뀌면 이 표도 같이 바뀌어야 한다.
 
 운영 반영 후 `.venv/bin/python scripts/check_crontab_drift.py`로 설치 크론과 저장소 파일의 차이를 확인하고, `.venv/bin/python scripts/probe_prediction_sources.py`로 공급자별 availability/count/transport를 확인한다.
 
