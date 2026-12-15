@@ -1,4 +1,3 @@
-// 퀀트 터미널(Streamlit) 고정 주소. Hermes 의 이름 있는 Cloudflare 터널(ybkim-personal)이
-// 127.0.0.1:8501 로 보내고, Cloudflare Access(소유자 이메일)로 막혀 있다.
-// 예전 quick tunnel(trycloudflare) 주소 자동 갱신(scripts/cloudflared_watchdog.sh)은 폐기했다.
-export const gatewayUrl = 'https://tn-1a1800ea6e.ybkim.pe.kr/';
+// 공개 앱(가입 없음). Hermes 의 dashboard.web_public 을 Cloudflare 터널(ybkim-personal)로 연다.
+// 관심종목·보유·차트 그림은 방문자 브라우저에만 저장되고, 소유자 계좌 화면(tn-*)과는 분리돼 있다.
+export const appUrl = 'https://stock-app.ybkim.pe.kr/';
