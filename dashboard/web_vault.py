@@ -1,7 +1,8 @@
 """Accounts and sync vaults for the public app.
 
 The browser encrypts everything before upload with a key the server never sees: derived from
-the password for accounts, from the sync code for code vaults. The server keeps the email,
+the password for email accounts, from a separate data password for Google accounts, from the
+sync code for code vaults. The server keeps the email (or Google account number),
 a scrypt hash of a separate login proof, session hashes and ciphertext. It cannot read
 watchlists, holdings or drawings, and it cannot reset a forgotten password without losing them.
 """
@@ -22,6 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import anyio
+import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
@@ -30,6 +32,12 @@ _EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]{1,189}\.[^@\s]{2,63}")
 _PROOF = re.compile(r"[A-Za-z0-9_-]{43}")
 _VAULT_ID = re.compile(r"[0-9a-f]{64}")
 MAX_DATA = 1_000_000
+# Public by design: the browser sends it to Google, and Google puts it in every ID token's `aud`.
+GOOGLE_CLIENT_ID = os.getenv(
+    "GOOGLE_CLIENT_ID", "684207407582-aupn858imngg9t8fggdh61tp73f657te.apps.googleusercontent.com"
+)
+_GOOGLE_ISSUERS = ("accounts.google.com", "https://accounts.google.com")
+_NONCE = re.compile(r"[A-Za-z0-9_-]{22,64}")
 SESSION_DAYS = 90
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL,
@@ -123,6 +131,38 @@ def _login(email: str, proof: str):
         if not row or not hmac.compare_digest(digest, row[1]):
             return _error("이메일 또는 비밀번호가 맞지 않습니다.", 401)
         return JSONResponse({"session": _new_session(conn, row[0]), "email": email})
+
+
+def _tokeninfo(token: str) -> dict:
+    """Google checks the signature and expiry; we check who the token was issued for."""
+    try:
+        response = httpx.get("https://oauth2.googleapis.com/tokeninfo", params={"id_token": token}, timeout=10)
+    except httpx.HTTPError:
+        return {}
+    return response.json() if response.status_code == 200 else {}
+
+
+def _google(token: str, nonce: str, client: str):
+    claims = _tokeninfo(token)
+    if (
+        claims.get("aud") != GOOGLE_CLIENT_ID
+        or claims.get("iss") not in _GOOGLE_ISSUERS
+        or str(claims.get("email_verified")) != "true"
+        or not hmac.compare_digest(str(claims.get("nonce", "")), nonce)
+        or not str(claims.get("sub", "")).isdigit()
+        or int(claims.get("exp", 0)) < time.time()
+    ):
+        return _error("Google 로그인을 확인하지 못했습니다. 다시 시도하세요.", 401)
+    # Google accounts have no login proof; the key "google:<sub>" never matches an email login.
+    key = "google:" + claims["sub"]
+    with _db() as conn:
+        row = conn.execute("SELECT id FROM accounts WHERE email = ?", (key,)).fetchone()
+        if not row and not _signups.allow(client):
+            return _error("가입 요청이 너무 많습니다. 잠시 후 다시 시도하세요.", 429)
+        account = row[0] if row else secrets.token_hex(16)
+        if not row:
+            conn.execute("INSERT INTO accounts VALUES (?, ?, ?, ?, ?)", (account, key, b"", b"", time.time()))
+        return JSONResponse({"session": _new_session(conn, account), "email": claims.get("email", ""), "id": key})
 
 
 def _account(request: Request, conn: sqlite3.Connection) -> str | None:
@@ -271,6 +311,18 @@ async def login(request: Request):
     return await anyio.to_thread.run_sync(_login, *found)
 
 
+async def google(request: Request):
+    if request.method == "GET":
+        return JSONResponse({"client_id": GOOGLE_CLIENT_ID})
+    body = await _body(request) or {}
+    token, nonce = str(body.get("credential") or ""), str(body.get("nonce") or "")
+    if not token or len(token) > 4096 or not _NONCE.fullmatch(nonce):
+        return _error("Google 로그인을 확인하지 못했습니다. 다시 시도하세요.", 400)
+    if not _logins.allow(_client(request)):
+        return _error("로그인 시도가 너무 많습니다. 10분 뒤 다시 시도하세요.", 429)
+    return await anyio.to_thread.run_sync(_google, token, nonce, _client(request))
+
+
 async def logout(request: Request):
     return await anyio.to_thread.run_sync(_logout, request)
 
@@ -292,6 +344,7 @@ routes = [
     Route("/api/v1/account/signup", signup, methods=["POST"]),
     Route("/api/v1/account/login", login, methods=["POST"]),
     Route("/api/v1/account/logout", logout, methods=["POST"]),
+    Route("/api/v1/account/google", google, methods=["GET", "POST"]),
     Route("/api/v1/account", account, methods=["DELETE"]),
     Route("/api/v1/vault", vault, methods=["GET", "PUT", "DELETE"]),
 ]

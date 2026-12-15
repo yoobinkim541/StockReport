@@ -46,11 +46,11 @@ async function codeAccess(code: string) {
     key: await aesKey(await sha('stock-report:key:' + code)),
   };
 }
-/** Login proof and data key from the password; the server only ever sees the proof. */
-export async function accountSecrets(email: string, password: string) {
+/** Login proof and data key from a password; the server only ever sees the proof. */
+async function passwordSecrets(password: string, salt: string) {
   const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
   const master = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('stock-report:v1:' + email), iterations: 600000 },
+    { name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('stock-report:v1:' + salt), iterations: 600000 },
     base,
     256,
   );
@@ -215,13 +215,65 @@ export async function linkCode(code: string, create: boolean) {
 }
 export async function signIn(email: string, password: string, create: boolean) {
   const address = email.trim().toLowerCase();
-  const { proof, key } = await accountSecrets(address, password);
+  const { proof, key } = await passwordSecrets(password, address);
   const result = await call(`/api/v1/account/${create ? 'signup' : 'login'}`, {
     method: 'POST',
     body: JSON.stringify({ email: address, proof }),
   });
   await connect({ mode: 'account', email: result.email, session: result.session, key });
 }
+
+// Google only proves who the visitor is. The data key still comes from a password the
+// visitor keeps, so the server cannot read Google accounts' data either.
+const GOOGLE = 'srsync:google';
+const random = () => b64url(crypto.getRandomValues(new Uint8Array(24)).buffer);
+export type GoogleSession = { session: string; email: string; id: string; fresh: boolean };
+
+/** Sends the visitor to Google; Google returns to /account with an ID token in the fragment. */
+export async function googleStart() {
+  const { client_id } = await call('/api/v1/account/google', {});
+  const nonce = random(),
+    state = random();
+  sessionStorage.setItem(GOOGLE, JSON.stringify({ nonce, state }));
+  const query = new URLSearchParams({
+    client_id,
+    redirect_uri: location.origin + '/account',
+    response_type: 'id_token',
+    scope: 'openid email',
+    nonce,
+    state,
+    prompt: 'select_account',
+  });
+  location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + query);
+}
+/** Completes a Google return, if this page load is one. */
+export async function googleFinish(): Promise<GoogleSession | null> {
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (!params.has('id_token') && !params.has('error')) return null;
+  history.replaceState(null, '', location.pathname + location.search);
+  const sent = JSON.parse(sessionStorage.getItem(GOOGLE) || 'null');
+  sessionStorage.removeItem(GOOGLE);
+  if (params.has('error') || !sent || params.get('state') !== sent.state)
+    throw Error('Google 로그인이 취소됐거나 만료됐습니다. 다시 시도하세요.');
+  const result = await call('/api/v1/account/google', {
+    method: 'POST',
+    body: JSON.stringify({ credential: params.get('id_token'), nonce: sent.nonce }),
+  });
+  const r = await fetch('/api/v1/vault', { headers: { authorization: 'Bearer ' + result.session } });
+  return { ...result, fresh: r.status === 404 };
+}
+/** Unlocks a Google account's data with its data password, then connects this device. */
+export async function googleUnlock(google: GoogleSession, password: string) {
+  const { key } = await passwordSecrets(password, google.id);
+  if (!google.fresh) {
+    const remote = await call('/api/v1/vault', { headers: { authorization: 'Bearer ' + google.session } });
+    await open(await aesKey(unb64(key)), remote.data).catch(() => {
+      throw Error('데이터 비밀번호가 맞지 않습니다.');
+    });
+  }
+  await connect({ mode: 'account', email: google.email, session: google.session, key });
+}
+
 /** Stops syncing this device. The server copy stays unless `erase` removes it. */
 export async function disconnect(erase = false) {
   const link = getLink();

@@ -1,9 +1,22 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Copy, KeyRound, LogOut, RefreshCw, Trash2, UserPlus } from 'lucide-react';
 import { Backup } from './Book';
 import { wipeDevice } from './local';
-import { disconnect, getLink, linkCode, newCode, normalizeCode, signIn, syncNow, useSync } from './sync';
+import {
+  disconnect,
+  getLink,
+  googleFinish,
+  googleStart,
+  googleUnlock,
+  linkCode,
+  newCode,
+  normalizeCode,
+  signIn,
+  syncNow,
+  useSync,
+  type GoogleSession,
+} from './sync';
 
 function failure(e: unknown) {
   return e instanceof Error ? e.message : '처리하지 못했습니다.';
@@ -67,6 +80,68 @@ function Linked() {
   );
 }
 
+function GoogleUnlock({ google, done }: { google: GoogleSession; done: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return (
+    <section className="desk-table">
+      <h2>Google 계정: {google.email}</h2>
+      <p>
+        {google.fresh
+          ? '데이터 비밀번호를 정하세요. 관심종목·보유 종목·차트 그림은 이 비밀번호로 이 브라우저에서 암호화된 뒤 서버에 올라가므로, Google도 이 서버도 읽지 못합니다. 다른 기기에서 처음 로그인할 때 한 번 입력합니다.'
+          : '이 계정의 데이터 비밀번호를 입력하세요. 이 기기에서 한 번만 입력하면 됩니다.'}{' '}
+        <b>데이터 비밀번호를 잊으면 동기화 사본은 복구할 수 없습니다.</b>
+      </p>
+      <form
+        className="action-row"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const fields = new FormData(e.currentTarget);
+          const password = String(fields.get('password'));
+          if (google.fresh && password !== fields.get('again')) return setError('비밀번호가 서로 다릅니다.');
+          setBusy(true);
+          setError('');
+          try {
+            await googleUnlock(google, password);
+            done();
+          } catch (err) {
+            setError(failure(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <input
+          name="password"
+          type="password"
+          aria-label="데이터 비밀번호"
+          placeholder="데이터 비밀번호 10자 이상"
+          minLength={10}
+          autoComplete={google.fresh ? 'new-password' : 'current-password'}
+          required
+        />
+        {google.fresh && (
+          <input
+            name="again"
+            type="password"
+            aria-label="데이터 비밀번호 확인"
+            placeholder="데이터 비밀번호 확인"
+            autoComplete="new-password"
+            required
+          />
+        )}
+        <button disabled={busy}>
+          <KeyRound size={15} /> {busy ? '확인 중…' : google.fresh ? '정하고 시작' : '열기'}
+        </button>
+        <button type="button" disabled={busy} onClick={done}>
+          취소
+        </button>
+      </form>
+      {error && <p role="alert">{error}</p>}
+    </section>
+  );
+}
+
 function SignIn() {
   const [create, setCreate] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -74,6 +149,21 @@ function SignIn() {
   return (
     <section className="desk-table">
       <h2>{create ? '회원가입' : '로그인'}</h2>
+      <div className="action-row">
+        <button
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            googleStart().catch((e) => {
+              setError(failure(e));
+              setBusy(false);
+            });
+          }}
+        >
+          Google로 계속하기
+        </button>
+      </div>
+      <p>또는 이메일과 비밀번호로:</p>
       <p>
         이메일로 가입하면 여러 기기에서 같은 데이터를 씁니다. 데이터는 비밀번호로 이 브라우저에서 암호화한 뒤 올라가므로
         서버도 읽지 못합니다. 그래서 <b>비밀번호를 잊으면 동기화 사본은 복구할 수 없습니다.</b> 확인 메일은 보내지 않습니다.
@@ -173,6 +263,11 @@ function Code() {
 export default function Account() {
   const status = useSync();
   const linked = !!getLink();
+  const [google, setGoogle] = useState<GoogleSession | null>(null);
+  const [returned, setReturned] = useState('');
+  useEffect(() => {
+    googleFinish().then(setGoogle, (e) => setReturned(failure(e)));
+  }, []);
   return (
     <section className="desk">
       <div className="desk-heading">
@@ -184,9 +279,12 @@ export default function Account() {
       </p>
       {linked ? (
         <Linked />
+      ) : google ? (
+        <GoogleUnlock google={google} done={() => setGoogle(null)} />
       ) : (
         <>
           {status.state === 'error' && <p role="alert">{status.message}</p>}
+          {returned && <p role="alert">{returned}</p>}
           <SignIn />
           <Code />
         </>
@@ -208,6 +306,11 @@ export default function Account() {
         </div>
         <p>서버의 동기화 사본은 남습니다. 함께 지우려면 위의 계정 삭제나 서버 사본 삭제를 쓰세요.</p>
       </section>
+      <p>
+        <a href="https://stock.ybkim.pe.kr/privacy" target="_blank" rel="noopener noreferrer">
+          개인정보처리방침
+        </a>
+      </p>
     </section>
   );
 }

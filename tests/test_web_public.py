@@ -19,6 +19,8 @@ def client(tmp_path, monkeypatch):
         monkeypatch.setattr(data, name, owner, raising=False)
     monkeypatch.setattr(views, "paper_summary", owner, raising=False)
     monkeypatch.setenv("PUBLIC_APP_DB", str(tmp_path / "accounts.sqlite3"))
+    web_vault._logins.hits.clear()
+    web_vault._signups.hits.clear()
     web_public._QUOTES.clear()
     with TestClient(PublicGateway(root=tmp_path), base_url="http://127.0.0.1") as c:
         yield c
@@ -121,6 +123,39 @@ def test_account_vault_is_private_and_versioned(client):
     assert client.get("/api/v1/vault", headers=me).status_code == 401
     assert client.delete("/api/v1/account", headers=other).json() == {"deleted": True}
     assert client.post("/api/v1/account/login", json={"email": "you@example.com", "proof": PROOF}).status_code == 401
+
+
+def test_google_sign_in_checks_the_token(client, monkeypatch):
+    nonce = "n" * 32
+    claims = {
+        "aud": web_vault.GOOGLE_CLIENT_ID, "iss": "https://accounts.google.com", "sub": "1234567890",
+        "email": "g@example.com", "email_verified": "true", "nonce": nonce, "exp": "9999999999",
+    }
+    issued = {}
+    monkeypatch.setattr(web_vault, "_tokeninfo", lambda token: issued.get(token, {}))
+
+    def sign_in(token, sent=nonce):
+        return client.post("/api/v1/account/google", json={"credential": token, "nonce": sent})
+
+    issued.update(
+        good=claims,
+        other_app={**claims, "aud": "someone-else.apps.googleusercontent.com"},
+        unverified={**claims, "email_verified": "false"},
+    )
+    assert client.get("/api/v1/account/google").json() == {"client_id": web_vault.GOOGLE_CLIENT_ID}
+    for token in ("other_app", "unverified", "forged"):
+        assert sign_in(token).status_code == 401
+    # A token captured from another sign-in attempt carries that attempt's nonce.
+    assert sign_in("good", "m" * 32).status_code == 401
+
+    first = sign_in("good").json()
+    assert (first["email"], first["id"]) == ("g@example.com", "google:1234567890")
+    me = {"authorization": "Bearer " + first["session"]}
+    assert client.put("/api/v1/vault", headers=me, json={"base": 0, "data": CIPHER}).json() == {"version": 1}
+    again = {"authorization": "Bearer " + sign_in("good").json()["session"]}
+    assert client.get("/api/v1/vault", headers=again).json()["version"] == 1
+    # The Google account number is not an email login.
+    assert client.post("/api/v1/account/login", json={"email": "google:1234567890", "proof": PROOF}).status_code == 400
 
 
 def test_code_vault_requires_its_token(client):

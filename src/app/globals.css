@@ -179,7 +179,7 @@ h3 { font-size: 22px; line-height: 1.4; letter-spacing: -.025em; margin-block: 2
 footer { padding-block: 44px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; line-height: 1.8; }
 footer .brand { color: var(--text); }
 footer p { margin-right: auto; }
-footer a:last-child { padding: 12px; }
+footer > a:last-child { padding: 12px; }
 
 @media (max-width: 1140px) {
   .hero { grid-template-columns: 43% 57%; }

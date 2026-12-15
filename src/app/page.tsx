@@ -31,7 +31,7 @@ export default function HomePage() {
     </main>
     <footer className="shell">
       <Brand />
-      <p>체험용 시세와 계좌는 가상이며 실제 주문은 실행되지 않습니다.<br />투자 판단과 책임은 사용자에게 있습니다. 앱은 가입 없이 쓰며 관심종목·보유·차트 그림은 내 브라우저에만 저장됩니다.</p>
+      <p>체험용 시세와 계좌는 가상이며 실제 주문은 실행되지 않습니다.<br />투자 판단과 책임은 사용자에게 있습니다. 관심종목·보유·차트 그림은 내 브라우저에 저장되고, 로그인하면 암호화한 사본만 서버에 올라갑니다. <a href="/privacy">개인정보처리방침</a></p>
       <a href="#main" aria-label="맨 위로"><ArrowUp size={20} /></a>
     </footer>
   </>;
