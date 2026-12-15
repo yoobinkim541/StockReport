@@ -50,3 +50,23 @@ def test_pilot_success_requires_actual_draft_pages_and_complete_repeat_effects()
 def test_only_deletions_short_circuits_when_body_grew():
     assert not module()._only_deletions('abcdef', 'abc')
     assert module()._only_deletions('abcdefghij', 'abcdefghijk')
+
+
+def test_cached_receipts_still_accept_maintenance_edits_and_reject_additions(tmp_path):
+    import json
+    from agent_console import wiki
+    from reports.wiki_source_journal import Journal
+
+    revision = 'a' * 64
+    committed = [{'id': page, 'title': page, 'tags': [wiki.WIKI_TAG], 'links': ['old-link'],
+                  'body': 'Rates fell, and banks rallied.', 'source_knowledge': [{'claim': 'kept'}],
+                  'raw': {'text': 'x' * 4096}} for page in ('trimmed', 'grown')]
+    receipt = {'schema_version': 1, 'stage': 'committed', 'revision_id': revision,
+               'batch': {'target_ids': ['trimmed', 'grown'], 'upserts': committed,
+                         'expected_after': {row['id']: wiki._source_fingerprint(row['id'], [row]) for row in committed}}}
+    (tmp_path / 'operations').mkdir()
+    (tmp_path / 'operations' / 'op.json').write_text(json.dumps(receipt), encoding='utf-8')
+    live = [{**committed[0], 'links': ['relinked'], 'body': 'Rates fell and banks rallied.'},
+            {**committed[1], 'body': 'Rates fell, and banks rallied sharply.'}]
+
+    assert module().public_target_ids(Journal(tmp_path), {revision}, records=live) == {'trimmed'}

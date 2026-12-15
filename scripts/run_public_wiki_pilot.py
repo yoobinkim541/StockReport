@@ -214,6 +214,31 @@ def _public_v3_target_ids(journal, allowed_revisions, rows, *, row_index=None, f
 
 _OP_RECEIPT_CACHE: dict[tuple[str, int, int], dict | None] = {}
 _OP_RECEIPT_CACHE_MAX = 8192
+_UPSERT_FIELDS = ('id', 'links', 'body')   # all _matches_receipt_page reads from an upserted row
+
+
+def _receipt_for_targets(receipt):
+    """Keep only what public_target_ids reads.
+
+    A full receipt carries every upserted page with its raw source and claims. On 2026-12-14 the 2,891 cached
+    receipts (609 MiB of JSON) took 1.1 GiB in this process and the worker hit its 3 GiB MemoryMax on every run;
+    this projection holds the same receipts in about 80 MiB.
+    """
+    if not isinstance(receipt, dict):
+        return receipt
+    kept = {key: receipt[key] for key in ('schema_version', 'stage', 'revision_id') if key in receipt}
+    if 'batch' in receipt:
+        batch = receipt['batch']
+        if isinstance(batch, dict):
+            kept_batch = {key: batch[key] for key in ('protocol_version', 'target_ids', 'expected_after') if key in batch}
+            if 'upserts' in batch:
+                upserts = batch['upserts']
+                kept_batch['upserts'] = ([{key: row[key] for key in _UPSERT_FIELDS if key in row}
+                                          if isinstance(row, dict) else row for row in upserts]
+                                         if isinstance(upserts, list) else upserts)
+            batch = kept_batch
+        kept['batch'] = batch
+    return kept
 
 
 def _read_cached_operation(journal, path):
@@ -224,7 +249,7 @@ def _read_cached_operation(journal, path):
     key = (str(path), st.st_mtime_ns, st.st_size)
     if key in _OP_RECEIPT_CACHE:
         return _OP_RECEIPT_CACHE[key]
-    receipt = journal._read(path)
+    receipt = _receipt_for_targets(journal._read(path))
     if len(_OP_RECEIPT_CACHE) >= _OP_RECEIPT_CACHE_MAX:
         _OP_RECEIPT_CACHE.clear()
     _OP_RECEIPT_CACHE[key] = receipt
