@@ -9,12 +9,15 @@ const landingFont = localFont({
   variable: '--font-landing',
 });
 
+const title = 'Stock Report — 주식 차트와 AI 위키';
+const description = '엔비디아와 삼성전자의 예시 차트를 살펴보고, AI 위키에서 실적 발표 원문을 읽고, 보유 비중에 따라 손익이 어떻게 달라지는지 확인하세요.';
+
 export const metadata: Metadata = {
-  title: 'Stock Report — Trading Intelligence',
-  description: '시장을 읽는 시야, 판단을 바꾸는 차이. 미국·한국 주식 차트, 출처 기반 AI 리서치, 전략 검증과 포트폴리오 리스크 관리를 하나의 워크스페이스에서 연결하세요.',
+  title,
+  description,
   openGraph: {
-    title: 'Stock Report — Trading Intelligence',
-    description: '차트, AI 리서치, 전략 검증. 당신의 다음 판단에 더 선명한 근거를.',
+    title,
+    description,
     locale: 'ko_KR',
     type: 'website',
   },
