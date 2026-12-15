@@ -1,6 +1,7 @@
 import { ArrowUp, ArrowUpRight } from 'lucide-react';
 import { LandingExperience } from '../components/landing-experience';
 import { chapters } from '../components/landing-data';
+import { LandingMotion } from '../components/landing-motion';
 
 function Brand() {
   return <a href="#main" className="brand" aria-label="Stock Report 홈">
@@ -11,6 +12,7 @@ function Brand() {
 
 export default function HomePage() {
   return <>
+    <LandingMotion />
     <a href="#main" className="skip-link">본문으로 이동</a>
     <header>
       <div className="shell masthead">
@@ -21,10 +23,10 @@ export default function HomePage() {
     </header>
     <main id="main">
       <LandingExperience />
-      <section className="shell invitation">
+      <section className="shell invitation" data-reveal>
         <div>
           <h2>내 관심 종목으로 이어가세요.</h2>
-          <p>워크스페이스에서 추세선을 저장하고, 백테스트와 모의투자로 전략을 검증하세요.</p>
+          <p>워크스페이스에 관심종목과 보유 종목을 담고 차트에 추세선을 그려 두세요. 로그인하면 다른 기기에서도 이어집니다.</p>
         </div>
         <a className="button-primary" href="/bridge" data-app-link target="_blank" rel="noopener noreferrer">워크스페이스 열기 <ArrowUpRight size={18} /></a>
       </section>

@@ -54,6 +54,7 @@ const Sculpture = memo(function Sculpture({ scene, stock, weight }: { scene: num
     <g key={`${scene}-${stock.ticker}`} className="annotations">
       {scene === 0 && <>
         <path d={`M704 ${y} V392 M20 392 H704`} stroke="currentColor" strokeDasharray="2 5" opacity=".45" />
+        <circle cx="704" cy={y} r="7" className="ping" />
         <circle cx="704" cy={y} r="7" className="pin" />
         <text x="704" y="48" textAnchor="end" className="figure">{price(close, stock)}</text>
         <text x="20" y="426">{stock.ticker} · {stock.market}</text><text x="704" y="426" textAnchor="end">예시 시세</text>
@@ -94,8 +95,23 @@ export function LandingScene({ stock, weight }: { stock: Instrument; weight: num
   }, []);
 
   const chapter = chapters[scene];
+  const frame = useRef(0);
+  // Tilt toward a mouse pointer through CSS variables; no re-render per move.
+  const tilt = (x: number, y: number) => {
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      stage.current!.style.setProperty('--tx', x.toFixed(3));
+      stage.current!.style.setProperty('--ty', y.toFixed(3));
+    });
+  };
   return <div className="story" ref={stage} data-playing={visible && playing}>
-    <a className="stage" href={`#${chapter.id}`} aria-label={`${stock.name} ${chapter.label} 체험으로 이동`}>
+    <a className="stage" href={`#${chapter.id}`} aria-label={`${stock.name} ${chapter.label} 체험으로 이동`}
+      onPointerMove={event => {
+        if (event.pointerType !== 'mouse') return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        tilt((event.clientX - bounds.left) / bounds.width - .5, (event.clientY - bounds.top) / bounds.height - .5);
+      }}
+      onPointerLeave={() => tilt(0, 0)}>
       <Sculpture scene={scene} stock={stock} weight={weight} />
       <ArrowDownRight className="stage-arrow" size={24} />
     </a>

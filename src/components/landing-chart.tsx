@@ -3,6 +3,7 @@
 import { useState, useMemo } from 'react';
 import { Maximize2 } from 'lucide-react';
 import { price, type Instrument } from './landing-data';
+import { useTween } from './landing-motion';
 
 const periods = [
   { label: '1일', bars: 16 }, { label: '1주', bars: 36 }, { label: '1개월', bars: 64 },
@@ -32,7 +33,7 @@ function plot(stock: Instrument, period: number) {
     const closeY = y(close);
     const high = Math.min(openY, closeY);
     const low = Math.max(openY, closeY);
-    return <g key={i} className={close >= previous ? 'up' : 'down'}>
+    return <g key={i} className={close >= previous ? 'up' : 'down'} style={{ '--i': i } as React.CSSProperties}>
       <path d={`M${x(i)} ${high - 4 - (i * 7) % 12} V${low + 4 + i % 8}`} stroke="currentColor" />
       <rect x={x(i) - step * .32} y={high} width={step * .64} height={Math.max(2, low - high)} fill="currentColor" />
     </g>;
@@ -51,10 +52,14 @@ export function LandingChart({ stock }: { stock: Instrument }) {
   const current = values[index];
   const change = (current / values[0] - 1) * 100;
   const description = `${index + 1}번째 봉, ${price(current, stock)}`;
+  // Scrubbing follows the cursor exactly; releasing it or changing the period eases back.
+  const easedPrice = useTween(current, cursor !== null, stock.ticker);
+  const easedChange = useTween(change, cursor !== null, stock.ticker);
+  const shownPrice = stock.currency === 'KRW' ? Math.round(easedPrice) : easedPrice;
   return <div className="chart panel">
     <div className="panel-head">
-      <div className="quote"><strong>{price(current, stock)}</strong>
-        <span className={change >= 0 ? 'up' : 'down'}>{change > 0 && '+'}{change.toFixed(2)}%</span>
+      <div className="quote"><strong>{price(shownPrice, stock)}</strong>
+        <span className={change >= 0 ? 'up' : 'down'}>{easedChange > 0.005 && '+'}{easedChange.toFixed(2)}%</span>
       </div>
       <div className="periods" role="group" aria-label="조회 기간">
         {periods.map(({ label }, i) => <button key={label} aria-pressed={period === i} onClick={() => { setCursor(null); setPeriod(i); }}>{label}</button>)}
@@ -69,7 +74,7 @@ export function LandingChart({ stock }: { stock: Instrument }) {
       <svg viewBox="0 0 720 268" preserveAspectRatio="none" aria-hidden="true">
         <path className="grid" d="M0 44H720 M0 104H720 M0 164H720 M0 224H720 M120 0V268 M240 0V268 M360 0V268 M480 0V268 M600 0V268" />
         {showChannel && <path className="channel" key={`channel-${period}`} d={channel} pathLength="1" />}
-        {candles}
+        <g className="candles" key={`${stock.ticker}-${period}`}>{candles}</g>
         {showAverage && <path className="average" key={period} d={average} pathLength="1" />}
         <path className="crosshair" d={`M0 ${y(current)} H720 M${x(index)} 0V268`} />
       </svg>

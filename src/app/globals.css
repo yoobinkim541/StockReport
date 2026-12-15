@@ -31,7 +31,8 @@ small { font-size: 13px; color: var(--muted); }
 .shell { width: min(1264px, 90%); margin-inline: auto; }
 .skip-link { position: fixed; z-index: 10; top: 8px; left: 20px; transform: translateY(-150%); padding: 12px; color: var(--bg); background: var(--lime); }
 .skip-link:focus { transform: none; }
-header { position: sticky; z-index: 4; top: 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+header { position: sticky; z-index: 4; top: 0; background: var(--bg); border-bottom: 1px solid transparent; transition: background-color .3s, border-color .3s; }
+header[data-scrolled] { background: #0b0e0fcc; border-color: var(--line); -webkit-backdrop-filter: blur(14px) saturate(1.4); backdrop-filter: blur(14px) saturate(1.4); }
 .masthead, nav, .brand, .app-link, .actions, .button-primary, .button-secondary, .deep-link, footer, .invitation { display: flex; align-items: center; }
 .masthead { height: calc(var(--header) - 1px); justify-content: space-between; font-size: 14px; }
 .brand { gap: 12px; width: fit-content; white-space: nowrap; font-size: 22px; letter-spacing: -.04em; }
@@ -42,6 +43,13 @@ header { position: sticky; z-index: 4; top: 0; background: var(--bg); border-bot
 .brand-mark i:last-child { height: 100%; }
 nav { gap: 40px; color: var(--secondary); }
 nav a, footer a { padding-block: 12px; }
+nav a { position: relative; }
+nav a::after { content: ''; position: absolute; inset: auto 0 4px; height: 2px; border-radius: 1px; background: var(--lime); transform: scaleX(0); transition: transform .35s var(--ease); }
+nav a[aria-current] { color: var(--text); }
+nav a[aria-current]::after { transform: none; }
+.lucide-arrow-up-right, .lucide-arrow-down { transition: transform .25s var(--ease); }
+a:hover > .lucide-arrow-up-right { transform: translate(2px, -2px); }
+a:hover > .lucide-arrow-down { transform: translateY(3px); }
 nav a:hover, .app-link:hover, .deep-link:hover, footer a:hover, .document a:hover, .expand:hover { color: var(--lime); }
 .app-link { gap: 12px; height: 40px; padding-inline: 16px; border: 1px solid #ffffff36; border-radius: 8px; }
 .button-primary, .button-secondary { display: inline-flex; justify-content: center; gap: 16px; font-size: 15px; white-space: nowrap; font-weight: 500; height: 52px; padding-inline: 20px; border-radius: 8px; }
@@ -53,7 +61,10 @@ nav a:hover, .app-link:hover, .deep-link:hover, footer a:hover, .document a:hove
 /* The graphic is the navigation for a single, finite walkthrough. */
 .hero { display: grid; grid-template-columns: 40% 60%; align-items: center; padding-block: clamp(56px, 9vh, 108px) clamp(64px, 11vh, 128px); }
 h1 { font-size: clamp(56px, 5.65vw, 84px); line-height: 1.17; letter-spacing: -.055em; }
-h1 span { color: var(--lime); }
+h1 i { color: var(--lime); font-style: normal; }
+/* Each line rises out of its own mask on load. */
+h1 .line { display: block; overflow: hidden; padding-bottom: .08em; margin-bottom: -.08em; }
+h1 .line > span { display: inline-block; }
 .intro p, .copy p, .invitation p { color: var(--secondary); line-height: 1.75; font-size: 17px; }
 .intro p { font-size: clamp(17px, 1.34vw, 20px); margin-top: 28px; }
 .actions { margin-top: 40px; gap: 12px; }
@@ -75,6 +86,7 @@ h1 span { color: var(--lime); }
 .annotations { animation: annotate 1.28s var(--ease) both; font-size: 17px; fill: var(--secondary); }
 .annotations .figure { font-size: 32px; font-weight: 500; fill: var(--text); }
 .annotations .pin { fill: var(--lime); stroke: var(--bg); stroke-width: 3; }
+.annotations .ping { display: none; fill: var(--lime); transform-box: fill-box; transform-origin: center; }
 .annotations .node-label { font-size: 22px; fill: var(--text); }
 .annotations .weight { font-size: 56px; fill: var(--text); }
 @keyframes annotate { 0%, 65% { opacity: 0; transform: translateY(5px); } 100% { opacity: 1; transform: none; } }
@@ -100,6 +112,11 @@ h1 span { color: var(--lime); }
 .selector button span { font-size: 13px; color: var(--muted); }
 .selector button:hover { background: var(--panel); }
 .selector button[aria-pressed=true], .periods [aria-pressed=true] { color: var(--text); background: var(--raised); }
+/* One highlight slides between the stock buttons; the pressed button itself stays clear. */
+.selector button { position: relative; z-index: 1; }
+.selector button[aria-pressed=true], .selector button[aria-pressed=true]:hover { background: none; }
+.selector .pill { position: absolute; left: 0; top: 50%; height: 44px; width: var(--pill-w, 0); border-radius: 8px; background: var(--raised);
+  transform: translate(var(--pill-x, 0), -50%); transition: transform .45s var(--ease), width .45s var(--ease); }
 .selector [aria-pressed=true] span { color: var(--lime); }
 .lesson { scroll-margin-top: var(--selector); display: grid; grid-template-columns: 34% 60%; gap: 6%; align-items: center; padding-block: clamp(64px, 7vw, 100px); }
 .lesson + .lesson { border-top: 1px solid var(--line); }
@@ -148,6 +165,7 @@ h2 { font-size: clamp(36px, 3.2vw, 48px); line-height: 1.25; letter-spacing: -.0
 .map svg { width: 100%; height: 240px; padding-left: 8px; }
 .map path { stroke: #495153; stroke-width: 1.5; }
 .map .selected { stroke: var(--lime); }
+.map .flow { display: none; stroke: var(--lime); stroke-width: 3; stroke-linecap: round; stroke-dasharray: .1 .9; }
 .topics { display: grid; grid-auto-rows: 80px; align-items: center; }
 .topics button { position: relative; height: 44px; font-size: 14px; color: var(--secondary); padding-inline: 16px; text-align: left; }
 .topics button::before { position: absolute; left: -4px; top: 18px; content: ''; background: var(--muted); width: 8px; height: 8px; border-radius: 50%; }
@@ -163,7 +181,7 @@ h3 { font-size: 22px; line-height: 1.4; letter-spacing: -.025em; margin-block: 2
 .exposure { padding: 36px 40px; }
 .result, .allocation-label, .exposure label { display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 15px; }
 .result { color: var(--secondary); }
-.result output { font-size: clamp(28px, 2.6vw, 40px); letter-spacing: -.02em; }
+.result output { font-size: clamp(28px, 2.6vw, 40px); letter-spacing: -.02em; transition: color .3s; font-variant-numeric: tabular-nums; }
 .allocation { margin-top: 28px; background: #485157; height: 16px; border-radius: 4px; overflow: hidden; }
 .allocation div { height: 100%; background: var(--lime); transform-origin: left; transition: transform .15s var(--ease); }
 .allocation-label { margin: 12px 0 24px; color: var(--secondary); font-size: 13px; }
@@ -180,6 +198,39 @@ footer { padding-block: 44px; border-top: 1px solid var(--line); color: var(--mu
 footer .brand { color: var(--text); }
 footer p { margin-right: auto; }
 footer > a:last-child { padding: 12px; }
+
+/* Motion that needs JavaScript runs only under .motion, which is set when the visitor allows motion. */
+@media (prefers-reduced-motion: no-preference) {
+  h1 .line > span { animation: rise 1.05s var(--ease) both; }
+  h1 .line + .line > span { animation-delay: .09s; }
+  .intro p { animation: lift .9s .24s var(--ease) both; }
+  .actions { animation: lift .9s .34s var(--ease) both; }
+  .story { animation: lift 1.2s .16s var(--ease) both; }
+  .chapters { animation: lift .9s .55s var(--ease) both; }
+}
+@keyframes rise { from { transform: translateY(108%); } }
+@keyframes lift { from { opacity: 0; transform: translateY(18px); } }
+.motion .sculpture { transform: perspective(1400px) rotateY(calc(var(--tx, 0) * 8deg)) rotateX(calc(var(--ty, 0) * -6deg)); transition: transform .9s var(--ease); }
+.motion .annotations { translate: calc(var(--tx, 0) * 16px) calc(var(--ty, 0) * 12px); transition: translate .9s var(--ease); }
+.motion .annotations .ping { display: inline; animation: ping 2.4s var(--ease) infinite; }
+@keyframes ping { from { transform: scale(1); opacity: .55; } 80%, to { transform: scale(3.4); opacity: 0; } }
+@supports (animation-timeline: view()) {
+  .motion .stage { animation: drift linear both; animation-timeline: view(); animation-range: exit 0% exit 100%; }
+}
+@keyframes drift { to { opacity: .2; transform: translateY(-56px) scale(.96); } }
+/* Backwards fill only: once revealed, hover and press transforms behave as before. */
+.motion [data-reveal]:not([data-shown]) .copy > *, .motion [data-reveal]:not([data-shown]) > .panel, .motion .invitation:not([data-shown]) > * { opacity: 0; }
+.motion [data-shown] .copy > *, .motion [data-shown] > .panel, .motion .invitation[data-shown] > * { animation: reveal 1s var(--ease) backwards; }
+.motion [data-shown] .copy > :nth-child(2) { animation-delay: .06s; }
+.motion [data-shown] .copy > :nth-child(3) { animation-delay: .12s; }
+.motion [data-shown] .copy > :nth-child(4) { animation-delay: .18s; }
+.motion [data-shown] > .panel, .motion .invitation[data-shown] > :last-child { animation-delay: .14s; }
+@keyframes reveal { from { opacity: 0; transform: translateY(32px); } }
+.motion .candles g { transform-box: fill-box; transform-origin: 50% 100%; animation: grow .55s var(--ease) both; animation-delay: calc(var(--i) * 9ms); }
+.motion [data-reveal]:not([data-shown]) .candles g { animation-play-state: paused; }
+@keyframes grow { from { transform: scaleY(0); opacity: 0; } }
+.motion .map .flow { display: inline; animation: flow 1.8s var(--ease) infinite; }
+@keyframes flow { from { stroke-dashoffset: .1; } to { stroke-dashoffset: -1; } }
 
 @media (max-width: 1140px) {
   .hero { grid-template-columns: 43% 57%; }
